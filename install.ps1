@@ -1,7 +1,15 @@
 # ALTER Installer — Windows x64
 #
-# Install command:
+# Install versi terbaru:
 #   irm https://raw.githubusercontent.com/0xAre/alter/main/install.ps1 | iex
+#
+# Install versi tertentu (irm | iex tidak bisa meneruskan parameter,
+# jadi gunakan pola "& { ... } -Version" berikut):
+#   iex "& { $(irm https://raw.githubusercontent.com/0xAre/alter/main/install.ps1) } -Version v0.4.0"
+
+param(
+    [string]$Version = "latest"
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -19,11 +27,21 @@ Write-Host "  ALTER Installer" -ForegroundColor White
 Write-Host "  ==============================" -ForegroundColor DarkGray
 Write-Host ""
 
-# Ambil release terbaru via GitHub API (public)
-Write-Step "Mengecek release terbaru..."
+# Ambil release via GitHub API (public) — "latest" atau versi spesifik (mis. v0.4.0)
+if ($Version -eq "latest") {
+    Write-Step "Mengecek release terbaru..."
+    $releaseUrl = "https://api.github.com/repos/$repo/releases/latest"
+} else {
+    Write-Step "Mengecek release $Version..."
+    $releaseUrl = "https://api.github.com/repos/$repo/releases/tags/$Version"
+}
+
 try {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing
+    $release = Invoke-RestMethod -Uri $releaseUrl -UseBasicParsing
 } catch {
+    if ($Version -ne "latest") {
+        Write-Err "Release '$Version' tidak ditemukan. Cek daftar versi: https://github.com/$repo/releases"
+    }
     Write-Err "Gagal akses GitHub API. Cek koneksi internet: $_"
 }
 
