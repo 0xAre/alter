@@ -13,7 +13,7 @@ use crate::identity::vault;
 use crate::platform;
 use crate::transport::LanMode;
 use crate::transport::obfs4::Obfs4Status;
-use crate::transport::tor::TorContext;
+use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use super::types::{
     ChatLine, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomState, Screen, UnlockComputed,
@@ -60,11 +60,17 @@ impl From<ConnectKind> for LanMode {
 pub struct App {
     pub keys: Option<SelfKeys>,
     pub vault_path: PathBuf,
+    /// TorClient ter-bootstrap (belum tentu ada onion service). Ada begitu
+    /// bootstrap background selesai; dipakai untuk launch service + inject key.
+    pub tor_client: Option<BootstrappedTor>,
     pub tor: Option<Arc<TorContext>>,
     pub tor_connecting: bool,
     /// SEC-13: true saat onion service di-restart untuk update restricted discovery.
     pub tor_restarting: bool,
-    /// Sender untuk menerima hasil restart service dari background task.
+    /// True saat ada task launch/relaunch onion service yang sedang berjalan —
+    /// guard supaya tidak ada dua launch bersamaan (nickname sama = lock collision).
+    pub(super) tor_service_pending: bool,
+    /// Sender untuk menerima hasil launch/relaunch service dari background task.
     pub(super) tor_restart_result_tx: mpsc::UnboundedSender<Result<Arc<TorContext>, String>>,
     pub connect_kind: ConnectKind,
 
@@ -181,9 +187,11 @@ impl App {
         Self {
             keys: None,
             vault_path,
+            tor_client: None,
             tor: None,
             tor_connecting: false,
             tor_restarting: false,
+            tor_service_pending: false,
             tor_restart_result_tx,
             connect_kind,
             screen,

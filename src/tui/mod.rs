@@ -32,12 +32,12 @@ use zeroize::Zeroize;
 use crate::contacts::Contact;
 use crate::error::Error;
 use crate::session::{SessionCmd, SessionEvent};
-use crate::transport::tor::TorContext;
+use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use app::refresh_invite;
 use auth::{apply_unlock_result, handle_create_key, handle_init_key, handle_migrate_key, handle_unlock_key};
 use chat::{handle_main_key, handle_session_event};
-use contact::{inject_all_client_auth_keys, trigger_tor_restart};
+use contact::{inject_all_client_auth_keys, trigger_service_launch};
 use pm::{handle_pm_add_key, handle_pm_main_key};
 use types::{FileTransferUiState, Notification, NotifLevel, Screen, UnlockComputed};
 
@@ -48,9 +48,9 @@ pub async fn run(
     vault_exists: bool,
     connect_kind: ConnectKind,
     contacts: Vec<Contact>,
-    mut tor_rx: Option<mpsc::UnboundedReceiver<Result<Arc<TorContext>, String>>>,
+    mut tor_rx: Option<mpsc::UnboundedReceiver<Result<BootstrappedTor, String>>>,
 ) -> Result<(), Error> {
-    // Channel untuk menerima hasil restart service dari background task (SEC-13).
+    // Channel untuk menerima hasil launch/relaunch onion service (SEC-13).
     let (restart_tx, mut restart_rx) =
         mpsc::unbounded_channel::<Result<Arc<TorContext>, String>>();
 
@@ -128,38 +128,51 @@ pub async fn run(
             }
             maybe_tor = recv_tor(&mut tor_rx) => {
                 match maybe_tor {
-                    Some(Ok(ctx)) => {
-                        app.tor = Some(ctx);
-                        refresh_invite(&mut app);
-                        app.set_notif_success("Tor siap — sekarang online (LAN + Tor).");
-                        // SEC-13: inject auth keys + restart service bila kontak sudah ada.
+                    Some(Ok(client)) => {
+                        app.tor_client = Some(client);
+                        // SEC-13: inject auth keys (client-level, tidak butuh service)
+                        // lalu launch service dengan kunci yang benar — SEKALI, tanpa
+                        // pola launch-publik-lalu-restart yang lama. No-op bila vault
+                        // belum unlock; jalur unlock akan memanggil ulang.
                         inject_all_client_auth_keys(&app);
-                        let has_restricted = app.contacts.iter().any(|c| c.tor_client_auth_pub.is_some());
-                        if has_restricted {
-                            trigger_tor_restart(&mut app);
+                        trigger_service_launch(&mut app);
+                        if app.tor_service_pending {
+                            app.set_notif_info("Tor terhubung — menyiapkan onion service…");
+                        } else {
+                            app.set_notif_info("Tor terhubung — onion service menunggu unlock vault.");
                         }
                     }
                     Some(Err(e)) => {
+                        app.tor_connecting = false;
                         app.set_notif_warn(format!("Tor gagal: {e}. Jalan mode LAN saja."));
                     }
-                    None => {}
+                    None => {
+                        app.tor_connecting = false;
+                    }
                 }
-                app.tor_connecting = false;
                 tor_rx = None;
             }
             maybe_restart = restart_rx.recv() => {
                 if let Some(res) = maybe_restart {
+                    app.tor_service_pending = false;
+                    app.tor_restarting = false;
+                    app.tor_connecting = false;
                     match res {
                         Ok(new_ctx) => {
                             app.tor = Some(new_ctx);
                             refresh_invite(&mut app);
-                            app.tor_restarting = false;
-                            app.set_notif_success("Restricted discovery diaktifkan.");
+                            let n_restricted = app.contacts.iter().filter(|c| c.tor_client_auth_pub.is_some()).count();
+                            if n_restricted > 0 {
+                                app.set_notif_success(format!(
+                                    "Online (LAN + Tor) — restricted discovery aktif ({n_restricted} kontak)."
+                                ));
+                            } else {
+                                app.set_notif_success("Online (LAN + Tor).");
+                            }
                         }
                         Err(e) => {
-                            app.tor_restarting = false;
                             app.set_notif_warn(
-                                format!("Tor service restart gagal: {e}. Restricted discovery tidak aktif.")
+                                format!("Onion service gagal: {e}. Tor tidak tersedia sesi ini — LAN tetap jalan.")
                             );
                         }
                     }
@@ -246,6 +259,7 @@ pub async fn run(
             h.abort();
         }
         app.tor = None;
+        app.tor_client = None;
         app.keys = None;
         app.pass_input.zeroize();
         app.pass_confirm.zeroize();
@@ -296,8 +310,8 @@ async fn recv_unlock(
 }
 
 async fn recv_tor(
-    rx: &mut Option<mpsc::UnboundedReceiver<Result<Arc<TorContext>, String>>>,
-) -> Option<Result<Arc<TorContext>, String>> {
+    rx: &mut Option<mpsc::UnboundedReceiver<Result<BootstrappedTor, String>>>,
+) -> Option<Result<BootstrappedTor, String>> {
     match rx.as_mut() {
         Some(r) => r.recv().await,
         None => std::future::pending().await,

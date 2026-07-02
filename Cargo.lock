@@ -79,7 +79,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "alter"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "arboard",
  "argon2",
@@ -108,6 +108,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tor-cell",
+ "tor-error",
  "tor-hscrypto",
  "tor-hsservice",
  "tor-llcrypto",

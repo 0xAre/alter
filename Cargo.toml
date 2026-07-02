@@ -1,6 +1,6 @@
 [package]
 name = "alter"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 license = "GPL-3.0-only"
 # Dinaikkan dari 1.75 ke 1.89 di M2: arti-client 0.43.x (sesuai PRD) butuh rustc >= 1.89.
@@ -83,6 +83,9 @@ safelog = "0.8"            # DisplayRedacted untuk ambil string .onion dari HsId
 # M5: kriptografi Tor untuk restricted discovery (client auth key types)
 tor-hscrypto = "0.43.0"    # HsClientDescEncKey, HsClientDescEncSecretKey, HsClientDescEncKeypair
 tor-llcrypto = "0.43.0"    # curve25519::StaticSecret, curve25519::PublicKey
+
+# fix: HasKind/ErrorKind untuk deteksi LocalResourceAlreadyInUse saat restart onion service
+tor-error = "0.43.0"
 
 # FT-01: render gambar di terminal (Kitty/Sixel/half-block auto-detect)
 # print-file: aktifkan viuer::print_from_file (baca dari path, bukan DynamicImage)

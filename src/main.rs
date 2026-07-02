@@ -10,7 +10,6 @@ mod tui;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
@@ -20,7 +19,7 @@ use crate::contacts::Contact;
 use crate::error::Error;
 use crate::identity::keypair::KeyBundle;
 use crate::identity::vault;
-use crate::transport::tor::TorContext;
+use crate::transport::tor::{BootstrappedTor, TorContext};
 use crate::tui::{build_self_keys, ConnectKind};
 
 /// Argumen command line (parser manual — tanpa clap demi binary kecil).
@@ -326,13 +325,15 @@ async fn real_main(args: Args) -> Result<(), Error> {
         }
     }
 
-    // Bootstrap Tor di LATAR BELAKANG (tidak memblok startup TUI). Hasilnya
-    // dikirim ke TUI lewat channel; badge berubah TOR+LAN saat siap.
+    // Bootstrap Tor CLIENT di LATAR BELAKANG (tidak memblok startup TUI).
+    // Onion service TIDAK di-launch di sini — TUI melaunch-nya sekali setelah
+    // vault unlock, langsung dengan restricted discovery keys yang benar.
+    // (Pola lama launch-publik-lalu-restart menabrak lock file service sendiri.)
     let tor_rx = if online {
         let (cache_dir, state_dir) = tor_dirs(&args.vault_path);
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Arc<TorContext>, String>>();
+        let (tx, rx) = mpsc::unbounded_channel::<Result<BootstrappedTor, String>>();
         tokio::spawn(async move {
-            let result = TorContext::launch(&cache_dir, &state_dir, "alter-room", &[])
+            let result = TorContext::bootstrap(&cache_dir, &state_dir)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(result);

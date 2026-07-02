@@ -10,7 +10,7 @@ use crate::session::file_transfer::CHUNK_SIZE;
 use crate::transport::{self, LanMode};
 
 use super::app::App;
-use super::contact::{persist_contacts, copy_invite, trigger_tor_restart};
+use super::contact::{persist_contacts, copy_invite, trigger_service_launch};
 use super::types::{ChatLine, FileTransferUiState, Mode, RoomState};
 
 pub(super) fn handle_main_key(
@@ -197,6 +197,17 @@ fn start_connection(
     };
     let contact = app.contacts[app.selected].clone();
 
+    // Kontak butuh Tor (punya onion) tapi onion service kita belum siap
+    // (bootstrap/launch masih berjalan) — tanpa guard ini, establish() jatuh ke
+    // jalur LAN-only tanpa timeout dan UI menggantung di "Menghubungkan…" selamanya.
+    if contact.onion.is_some()
+        && app.tor.is_none()
+        && (app.tor_connecting || app.tor_restarting || app.tor_service_pending || app.tor_client.is_some())
+    {
+        app.set_notif_warn("[!] Tor belum siap — tunggu status ONLINE, lalu tekan Enter lagi.");
+        return;
+    }
+
     if let Some(h) = app.conn_task.take() {
         h.abort();
     }
@@ -285,9 +296,9 @@ fn add_contact_from_buffer(app: &mut App) {
             app.add_buffer.clear();
             persist_contacts(app);
 
-            // SEC-13: bila kontak v2 (punya cap), restart service dengan semua kunci.
+            // SEC-13: bila kontak v2 (punya cap), relaunch service dengan semua kunci.
             if has_cap {
-                trigger_tor_restart(app);
+                trigger_service_launch(app);
             }
 
             app.set_notif_success(format!("[✓] Kontak '{nickname}' ditambahkan ({via})."));

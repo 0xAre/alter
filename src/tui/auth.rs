@@ -9,7 +9,7 @@ use crate::identity::keypair::KeyBundle;
 use crate::platform;
 
 use super::app::{App, build_self_keys, refresh_invite};
-use super::contact::{inject_all_client_auth_keys, load_contacts_into, trigger_tor_restart};
+use super::contact::{inject_all_client_auth_keys, load_contacts_into, trigger_service_launch};
 use super::types::{CreatePhase, Screen, UnlockComputed};
 
 pub(super) fn handle_unlock_key(app: &mut App, key: KeyEvent) -> bool {
@@ -85,11 +85,10 @@ pub(super) fn apply_unlock_result(app: &mut App, computed: UnlockComputed) {
             refresh_invite(app);
             app.auth_error = None;
             load_contacts_into(app);
+            // SEC-13: inject auth keys + launch onion service dengan kunci kontak.
+            // No-op bila bootstrap Tor belum selesai; handler tor_rx memanggil ulang.
             inject_all_client_auth_keys(app);
-            let has_restricted = app.contacts.iter().any(|c| c.tor_client_auth_pub.is_some());
-            if app.tor.is_some() && has_restricted {
-                trigger_tor_restart(app);
-            }
+            trigger_service_launch(app);
             app.init_step = 1;
             app.init_start_tick = app.tick_count;
             app.screen = Screen::Init;
@@ -311,11 +310,10 @@ pub(super) fn do_migrate(app: &mut App) {
     app.keys = Some(build_self_keys(&bundle, None));
     refresh_invite(app);
     load_contacts_into(app);
+    // SEC-13: inject auth keys + launch onion service dengan kunci kontak.
+    // No-op bila bootstrap Tor belum selesai; handler tor_rx memanggil ulang.
     inject_all_client_auth_keys(app);
-    let has_restricted = app.contacts.iter().any(|c| c.tor_client_auth_pub.is_some());
-    if app.tor.is_some() && has_restricted {
-        trigger_tor_restart(app);
-    }
+    trigger_service_launch(app);
 
     // Bersihkan state sensitif
     app.pass_input.zeroize();

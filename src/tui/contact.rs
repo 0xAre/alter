@@ -48,9 +48,10 @@ pub(super) fn copy_invite(app: &mut App) {
 }
 
 /// SEC-13: inject our client auth secret ke keystore arti untuk semua kontak
-/// yang punya onion address. Fire-and-forget — tidak memblok.
+/// yang punya onion address. Client-level — tidak butuh onion service kita
+/// berjalan, cukup TorClient ter-bootstrap. Fire-and-forget — tidak memblok.
 pub(super) fn inject_all_client_auth_keys(app: &App) {
-    let Some(tor) = app.tor.clone() else { return };
+    let Some(client) = app.tor_client.clone() else { return };
     let Some(keys) = &app.keys else { return };
     let our_secret = keys.tor_client_auth_secret;
 
@@ -61,17 +62,27 @@ pub(super) fn inject_all_client_auth_keys(app: &App) {
 
     tokio::spawn(async move {
         for onion in targets {
-            let _ = tor.register_client_auth_key(&onion, our_secret).await;
+            let _ = crate::transport::tor::register_client_auth_key_with(&client, &onion, our_secret);
         }
     });
 }
 
-/// SEC-13: kumpulkan semua tor_client_auth_pub dari kontak dan restart service.
+/// SEC-13: launch (atau relaunch) onion service dengan semua tor_client_auth_pub
+/// dari kontak sebagai restricted discovery keys.
 ///
-/// Dipanggil saat: (1) kontak baru dengan cap ditambah, (2) vault baru dibuka
-/// dengan kontak yang punya cap, (3) Tor baru siap dan sudah ada kontak cap.
-pub(super) fn trigger_tor_restart(app: &mut App) {
-    let Some(tor) = app.tor.clone() else { return };
+/// Dipanggil saat: (1) vault selesai unlock/create, (2) bootstrap Tor selesai,
+/// (3) kontak baru dengan cap ditambah. Guard internal: no-op bila client belum
+/// bootstrap, vault belum unlock, atau launch lain masih berjalan — pemanggil
+/// tidak perlu mengecek prasyarat sendiri.
+///
+/// Service lama (bila ada) DI-DROP dulu sebelum yang baru di-launch: onion
+/// service dengan nickname sama berbagi lock file state; dua instance hidup
+/// bersamaan gagal `LocalResourceAlreadyInUse` (bug restart lama).
+pub(super) fn trigger_service_launch(app: &mut App) {
+    let Some(client) = app.tor_client.clone() else { return };
+    if app.keys.is_none() || app.tor_service_pending {
+        return;
+    }
 
     let auth_keys: Vec<[u8; 32]> = app
         .contacts
@@ -79,12 +90,24 @@ pub(super) fn trigger_tor_restart(app: &mut App) {
         .filter_map(|c| c.tor_client_auth_pub)
         .collect();
 
-    app.tor_restarting = true;
-    app.set_notif_info("Tor service restart untuk restricted discovery (~5s)…");
+    // take() — App tidak boleh menyimpan referensi ke service lama, kalau
+    // tidak lock lama tidak pernah terlepas dan relaunch selalu gagal.
+    let old = app.tor.take();
+    app.tor_service_pending = true;
+    if old.is_some() {
+        app.tor_restarting = true;
+        app.set_notif_info("Onion service dimuat ulang (restricted discovery)…");
+    } else {
+        app.tor_connecting = true;
+        app.set_notif_info("Menyiapkan onion service…");
+    }
 
     let tx = app.tor_restart_result_tx.clone();
     tokio::spawn(async move {
-        let result = tor.restart_with_authorized_keys(&auth_keys).await.map_err(|e| e.to_string());
+        drop(old); // lepas service lama sebelum launch (teardown async, ada retry di launch_service)
+        let result = crate::transport::tor::TorContext::launch_service(client, "alter-room", &auth_keys)
+            .await
+            .map_err(|e| e.to_string());
         let _ = tx.send(result);
     });
 }

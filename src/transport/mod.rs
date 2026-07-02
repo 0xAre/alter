@@ -93,9 +93,11 @@ fn role_from_fp(my_fp: &str, target_fp: &str) -> Role {
     }
 }
 
-const TOR_DIAL_TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
+// Publikasi descriptor onion service baru bisa makan ~1-2 menit setelah launch;
+// jendela 5 menit memberi ruang untuk itu + koordinasi dua user menekan Enter.
+const TOR_DIAL_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 const TOR_DIAL_RETRY_DELAY: Duration = Duration::from_secs(8);
-const TOR_ACCEPT_TIMEOUT: Duration = Duration::from_secs(120);
+const TOR_ACCEPT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Bangun koneksi ke peer dengan fallback LAN-first → Tor.
 ///

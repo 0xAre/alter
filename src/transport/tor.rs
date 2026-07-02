@@ -19,6 +19,7 @@ use futures::StreamExt as _;
 use safelog::DisplayRedacted as _;
 use tokio::sync::{mpsc, Mutex};
 use tor_cell::relaycell::msg::Connected;
+use tor_error::{ErrorKind, HasKind as _};
 use tor_hscrypto::pk::HsClientDescEncSecretKey;
 use tor_hsservice::config::OnionServiceConfigBuilder;
 use tor_hsservice::{handle_rend_requests, RunningOnionService};
@@ -30,18 +31,66 @@ use crate::error::Error;
 /// Virtual port yang dipakai initiator saat connect ke onion peer.
 pub const TOR_VIRTUAL_PORT: u16 = 9999;
 
+/// TorClient yang sudah ter-bootstrap tapi belum menjalankan onion service.
+///
+/// Bootstrap (30-60 dtk, butuh jaringan) dipisah dari launch service supaya
+/// service bisa di-launch SEKALI dengan daftar authorized keys yang benar —
+/// bukan launch publik dulu lalu restart (pola lama yang menyebabkan tabrakan
+/// lock file `LocalResourceAlreadyInUse` antar dua instance service).
+pub type BootstrappedTor = Arc<TorClient<PreferredRuntime>>;
+
 /// Konteks Tor aktif: client ter-bootstrap + onion service kita yang berjalan.
 pub struct TorContext {
-    client: Arc<TorClient<PreferredRuntime>>,
+    client: BootstrappedTor,
     _service: Arc<RunningOnionService>,
     pub onion_address: String,
     incoming: Mutex<mpsc::UnboundedReceiver<DataStream>>,
-    /// Nickname service, dibutuhkan untuk restart.
-    nickname: String,
+}
+
+/// Inject client auth secret key ke keystore arti untuk satu onion address.
+///
+/// Client-level (tidak butuh onion service kita berjalan) — bisa dipanggil
+/// begitu bootstrap selesai. Injeksi idempoten — aman dipanggil berulang kali.
+pub fn register_client_auth_key_with(
+    client: &TorClient<PreferredRuntime>,
+    onion_host: &str,
+    our_secret_seed: [u8; 32],
+) -> Result<(), Error> {
+    use std::str::FromStr as _;
+    let hsid = arti_client::HsId::from_str(onion_host)
+        .map_err(|e| Error::Tor(format!("alamat onion tidak valid: {e}")))?;
+    let secret: HsClientDescEncSecretKey =
+        curve25519::StaticSecret::from(our_secret_seed).into();
+    client
+        .insert_service_discovery_key(
+            arti_client::KeystoreSelector::Primary,
+            hsid,
+            secret,
+        )
+        .map(|_| ())
+        .map_err(|e| Error::Tor(e.to_string()))
 }
 
 impl TorContext {
+    /// Bootstrap TorClient saja — tanpa onion service.
+    pub async fn bootstrap(cache_dir: &str, state_dir: &str) -> Result<BootstrappedTor, Error> {
+        let mut builder = TorClientConfig::builder();
+        builder
+            .storage()
+            .cache_dir(CfgPath::new(cache_dir.to_string()))
+            .state_dir(CfgPath::new(state_dir.to_string()));
+        let config = builder.build().map_err(|e| Error::Tor(e.to_string()))?;
+
+        TorClient::create_bootstrapped(config)
+            .await
+            .map_err(|e| Error::Tor(e.to_string()))
+    }
+
     /// Bootstrap Tor, launch onion service, mulai accept loop.
+    ///
+    /// Dipakai jalur sinkron (subcommand `id`). TUI memakai `bootstrap()` +
+    /// `launch_service()` terpisah agar service langsung lahir dengan
+    /// authorized keys yang benar.
     ///
     /// `authorized_keys`: daftar x25519 pubkeys kontak yang diizinkan mendekripsi
     /// descriptor kita (restricted discovery). Kosong = descriptor publik.
@@ -51,31 +100,8 @@ impl TorContext {
         nickname: &str,
         authorized_keys: &[[u8; 32]],
     ) -> Result<Arc<Self>, Error> {
-        let mut builder = TorClientConfig::builder();
-        builder
-            .storage()
-            .cache_dir(CfgPath::new(cache_dir.to_string()))
-            .state_dir(CfgPath::new(state_dir.to_string()));
-        let config = builder.build().map_err(|e| Error::Tor(e.to_string()))?;
-
-        let client = TorClient::create_bootstrapped(config)
-            .await
-            .map_err(|e| Error::Tor(e.to_string()))?;
-
-        let ctx = Self::launch_service(client, nickname, authorized_keys).await?;
-        Ok(ctx)
-    }
-
-    /// Restart onion service dengan daftar authorized keys baru.
-    ///
-    /// Dipakai saat kontak baru ditambah — service perlu restart (~5 dtk) agar
-    /// kunci baru ditambahkan ke descriptor. TorClient (Tor connection pool) tetap
-    /// sama; hanya onion service yang di-restart.
-    pub async fn restart_with_authorized_keys(
-        &self,
-        new_keys: &[[u8; 32]],
-    ) -> Result<Arc<Self>, Error> {
-        Self::launch_service(Arc::clone(&self.client), &self.nickname, new_keys).await
+        let client = Self::bootstrap(cache_dir, state_dir).await?;
+        Self::launch_service(client, nickname, authorized_keys).await
     }
 
     /// Inject client auth secret key ke keystore arti untuk satu onion address.
@@ -87,19 +113,7 @@ impl TorContext {
         onion_host: &str,
         our_secret_seed: [u8; 32],
     ) -> Result<(), Error> {
-        use std::str::FromStr as _;
-        let hsid = arti_client::HsId::from_str(onion_host)
-            .map_err(|e| Error::Tor(format!("alamat onion tidak valid: {e}")))?;
-        let secret: HsClientDescEncSecretKey =
-            curve25519::StaticSecret::from(our_secret_seed).into();
-        self.client
-            .insert_service_discovery_key(
-                arti_client::KeystoreSelector::Primary,
-                hsid,
-                secret,
-            )
-            .map(|_| ())
-            .map_err(|e| Error::Tor(e.to_string()))
+        register_client_auth_key_with(&self.client, onion_host, our_secret_seed)
     }
 
     /// Connect ke onion peer via Tor (sebagai initiator).
@@ -116,10 +130,14 @@ impl TorContext {
         tokio::time::timeout(timeout, rx.recv()).await.ok().flatten()
     }
 
-    // ─── Internal ──────────────────────────────────────────────────────────────
-
-    async fn launch_service(
-        client: Arc<TorClient<PreferredRuntime>>,
+    /// Launch onion service pada client yang sudah ter-bootstrap.
+    ///
+    /// Pemanggil WAJIB memastikan tidak ada `TorContext` lain (nickname sama)
+    /// yang masih hidup — onion service dengan nickname sama berbagi lock file
+    /// state (mis. IPT replay log); dua instance bersamaan gagal dengan
+    /// `LocalResourceAlreadyInUse`. Drop dulu context lama sebelum memanggil ini.
+    pub async fn launch_service(
+        client: BootstrappedTor,
         nickname: &str,
         authorized_keys: &[[u8; 32]],
     ) -> Result<Arc<Self>, Error> {
@@ -129,8 +147,26 @@ impl TorContext {
 
         let svc_cfg = build_service_config(parsed_nick, authorized_keys)?;
 
-        let (service, rend_stream) = client
-            .launch_onion_service(svc_cfg)
+        // Teardown service lama (termasuk lock file IPT replay log) dijalankan
+        // secara async oleh reactor arti di background — tidak instan setelah
+        // Arc<TorContext> lama di-drop. Retry ringan di sini meniru retry
+        // internal arti-client sendiri untuk error kind yang identik (lihat
+        // TorClientBuilder::create_unbootstrapped_inner di arti-client).
+        const MAX_ATTEMPTS: u32 = 30;
+        const RETRY_DELAY: Duration = Duration::from_millis(500);
+
+        let mut launch_result = client.launch_onion_service(svc_cfg.clone());
+        for _ in 1..MAX_ATTEMPTS {
+            match &launch_result {
+                Err(e) if e.kind() == ErrorKind::LocalResourceAlreadyInUse => {
+                    tokio::time::sleep(RETRY_DELAY).await;
+                    launch_result = client.launch_onion_service(svc_cfg.clone());
+                }
+                _ => break,
+            }
+        }
+
+        let (service, rend_stream) = launch_result
             .map_err(|e| Error::Tor(e.to_string()))?
             .ok_or_else(|| Error::Tor("onion service disabled di config".into()))?;
 
@@ -160,7 +196,6 @@ impl TorContext {
             _service: service,
             onion_address,
             incoming: Mutex::new(in_rx),
-            nickname: nickname.to_string(),
         }))
     }
 }
