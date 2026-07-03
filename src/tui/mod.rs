@@ -48,6 +48,7 @@ pub async fn run(
     vault_path: PathBuf,
     vault_exists: bool,
     connect_kind: ConnectKind,
+    lan_enabled: bool,
     contacts: Vec<Contact>,
     mut tor_rx: Option<mpsc::UnboundedReceiver<Result<BootstrappedTor, String>>>,
 ) -> Result<(), Error> {
@@ -55,7 +56,7 @@ pub async fn run(
     let (restart_tx, mut restart_rx) =
         mpsc::unbounded_channel::<Result<Arc<TorContext>, String>>();
 
-    let mut app = App::new(vault_path, vault_exists, connect_kind, contacts, restart_tx);
+    let mut app = App::new(vault_path, vault_exists, connect_kind, lan_enabled, contacts, restart_tx);
     app.screen = Screen::Splash;
 
     if tor_rx.is_some() {

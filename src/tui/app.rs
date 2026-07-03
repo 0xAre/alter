@@ -47,10 +47,15 @@ pub enum ConnectKind {
     Dial(SocketAddr),
 }
 
-impl From<ConnectKind> for LanMode {
-    fn from(k: ConnectKind) -> Self {
-        match k {
-            ConnectKind::Auto => LanMode::Auto,
+impl ConnectKind {
+    /// NET-1: petakan ke `LanMode` dengan mempertimbangkan apakah LAN diaktifkan.
+    /// LAN kini opt-in (default OFF): `Auto` tanpa `--lan` → `Off` (Tor-only,
+    /// tidak ada broadcast mDNS sama sekali). `--listen`/`--dial` (mode testing)
+    /// selalu LAN eksplisit.
+    pub fn to_lan_mode(self, lan_enabled: bool) -> LanMode {
+        match self {
+            ConnectKind::Auto if lan_enabled => LanMode::Auto,
+            ConnectKind::Auto => LanMode::Off,
             ConnectKind::Listen(p) => LanMode::Listen(p),
             ConnectKind::Dial(a) => LanMode::Dial(a),
         }
@@ -73,6 +78,9 @@ pub struct App {
     /// Sender untuk menerima hasil launch/relaunch service dari background task.
     pub(super) tor_restart_result_tx: mpsc::UnboundedSender<Result<Arc<TorContext>, String>>,
     pub connect_kind: ConnectKind,
+    /// NET-1: LAN discovery aktif? Default false (opt-in via `--lan`). Bila false,
+    /// tidak ada advertise/browse mDNS — identitas tak disiarkan ke LAN.
+    pub lan_enabled: bool,
 
     pub screen: Screen,
     pub splash_ticks: u64,
@@ -191,6 +199,7 @@ impl App {
         vault_path: PathBuf,
         vault_exists: bool,
         connect_kind: ConnectKind,
+        lan_enabled: bool,
         contacts: Vec<Contact>,
         tor_restart_result_tx: mpsc::UnboundedSender<Result<Arc<TorContext>, String>>,
     ) -> Self {
@@ -205,6 +214,7 @@ impl App {
             tor_service_pending: false,
             tor_restart_result_tx,
             connect_kind,
+            lan_enabled,
             screen,
             splash_ticks: 0,
             tick_count: 0,
@@ -338,5 +348,21 @@ pub(super) fn refresh_invite(app: &mut App) {
     if let Some(k) = app.keys.as_mut() {
         k.invite =
             contacts::encode_invite(&k.ed25519_pub, &k.noise_pub, &k.tor_client_auth_pub, onion.as_deref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // NET-1: LAN opt-in — Auto tanpa --lan HARUS Off (tak broadcast mDNS).
+    #[test]
+    fn connectkind_lan_opt_in_default_off() {
+        assert!(matches!(ConnectKind::Auto.to_lan_mode(false), LanMode::Off));
+        assert!(matches!(ConnectKind::Auto.to_lan_mode(true), LanMode::Auto));
+        // Mode testing eksplisit selalu LAN, apa pun lan_enabled.
+        assert!(matches!(ConnectKind::Listen(9).to_lan_mode(false), LanMode::Listen(9)));
+        let addr = "127.0.0.1:1".parse().unwrap();
+        assert!(matches!(ConnectKind::Dial(addr).to_lan_mode(false), LanMode::Dial(_)));
     }
 }

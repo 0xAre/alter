@@ -197,6 +197,13 @@ fn start_connection(
     };
     let contact = app.contacts[app.selected].clone();
 
+    // NET-1: LAN opt-in default OFF. Kontak LAN-only (tanpa onion) tak bisa
+    // dihubungi tanpa LAN aktif — beri pesan jelas alih-alih gagal senyap.
+    if contact.onion.is_none() && !app.lan_enabled {
+        app.set_notif_error("[!] Kontak LAN-only, tapi LAN nonaktif. Jalankan dengan --lan.");
+        return;
+    }
+
     // Kontak butuh Tor (punya onion) tapi onion service kita belum siap
     // (bootstrap/launch masih berjalan) — tanpa guard ini, establish() jatuh ke
     // jalur LAN-only tanpa timeout dan UI menggantung di "Menghubungkan…" selamanya.
@@ -227,7 +234,7 @@ fn start_connection(
     let local_sk = keys.noise_sk;
     let peer_pk = contact.noise_pub;
     let onion = contact.onion.clone();
-    let lan: LanMode = app.connect_kind.into();
+    let lan: LanMode = app.connect_kind.to_lan_mode(app.lan_enabled);
     let tor = app.tor.clone();
     // SEC-13: sertakan our_tor_auth_secret untuk inject ke arti keystore saat dial.
     let our_auth_secret = keys.tor_client_auth_secret;

@@ -311,14 +311,22 @@ pub(super) fn render_idle_panel(f: &mut Frame, app: &App, area: Rect) {
     } else if !app.contacts.is_empty() {
         // Contact detail panel untuk kontak yang dipilih
         let c = &app.contacts[app.selected];
-        let transport_line = if c.onion.is_some() {
-            Line::from(vec![
+        // NET-1: tampilkan transport nyata sesuai status LAN opt-in.
+        let transport_line = match (c.onion.is_some(), app.lan_enabled) {
+            (true, true) => Line::from(vec![
                 Span::styled("  ◎", Style::default().fg(ACCENT)),
                 Span::styled("  LAN + ", Style::default().fg(DIM)),
                 Span::styled("Tor", Style::default().fg(ACCENT)),
-            ])
-        } else {
-            Line::from(Span::styled("  ○  LAN", Style::default().fg(DIM)))
+            ]),
+            (true, false) => Line::from(vec![
+                Span::styled("  ◎  ", Style::default().fg(ACCENT)),
+                Span::styled("Tor", Style::default().fg(ACCENT)),
+            ]),
+            (false, true) => Line::from(Span::styled("  ○  LAN", Style::default().fg(DIM))),
+            (false, false) => Line::from(Span::styled(
+                "  ⚠  LAN-only (LAN nonaktif — --lan)",
+                Style::default().fg(WARNING),
+            )),
         };
         let fp = format_fingerprint(&hex::encode(c.ed25519_pub));
         let lines = vec![

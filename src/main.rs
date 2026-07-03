@@ -38,6 +38,10 @@ struct Args {
     /// dihapus saat keluar — tidak ada kunci onion service persisten di disk.
     /// Konsekuensi: alamat .onion berganti tiap sesi (invite harus dibagi ulang).
     ephemeral_tor: bool,
+    /// NET-1: LAN discovery (mDNS) opt-in. Default OFF — tanpa `--lan`, ALTER tidak
+    /// menyiarkan/mem-browse identitas di LAN (hanya Tor). Implisit true bila
+    /// `--offline` / `--listen` / `--dial`.
+    lan_enabled: bool,
 }
 
 /// Home directory cross-platform (USERPROFILE di Windows, HOME di Unix).
@@ -72,6 +76,7 @@ impl Args {
         let mut offline = false;
         let mut process_name: Option<String> = None;
         let mut ephemeral_tor = false;
+        let mut lan_flag = false;
 
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -88,6 +93,7 @@ impl Args {
                     ));
                 }
                 "--ephemeral-tor" => ephemeral_tor = true,
+                "--lan" => lan_flag = true,
                 "--listen" => {
                     let p = it.next().ok_or("--listen butuh argumen port")?;
                     listen = Some(p.parse().map_err(|_| "port tidak valid")?);
@@ -119,6 +125,12 @@ impl Args {
             (None, None) => ConnectKind::Auto,
         };
 
+        // NET-1: LAN opt-in. Aktif hanya bila diminta eksplisit (--lan), atau
+        // implisit oleh mode yang memang butuh LAN (--offline / --listen / --dial).
+        let lan_enabled = lan_flag
+            || offline
+            || matches!(connect, ConnectKind::Listen(_) | ConnectKind::Dial(_));
+
         // AF-1c: resolusi lokasi vault. --data-dir bisa juga dari env ALTER_DATA_DIR
         // (memudahkan menaruh seluruh data di volume terenkripsi dengan nama netral).
         let data_dir = data_dir_arg
@@ -138,6 +150,7 @@ impl Args {
             offline,
             process_name,
             ephemeral_tor,
+            lan_enabled,
         })
     }
 }
@@ -160,12 +173,15 @@ Opsi:
   --name <nickname>       Nickname untuk kontak --add
   --listen <port>         Paksa mode responder (listen) — untuk testing 1 mesin
   --dial <ip:port>        Paksa mode initiator (dial langsung) — untuk testing
-  --offline               Matikan Tor (LAN murni; tak butuh internet)
+  --lan                   Aktifkan LAN discovery (mDNS). Default OFF (opt-in) —
+                          tanpa ini identitas TIDAK disiarkan ke LAN (hanya Tor)
+  --offline               Matikan Tor (LAN murni; tak butuh internet; implikasikan --lan)
   --process-name <name>   Set nama proses di ps/Task Manager (SEC-09)
   -h, --help              Tampilkan bantuan ini
 
-Default: ONLINE (LAN + Tor). Tor bootstrap di latar belakang — TUI langsung jalan,
-badge berubah jadi TOR+LAN saat siap. Passphrase id dibaca dari env ALTER_PASSPHRASE."
+Default: ONLINE via Tor saja (LAN opt-in — pakai --lan untuk discovery lokal).
+Tor bootstrap di latar belakang — TUI langsung jalan, badge berubah saat siap.
+Passphrase id dibaca dari env ALTER_PASSPHRASE."
         .to_string()
 }
 
@@ -427,6 +443,7 @@ async fn real_main(args: Args) -> Result<(), Error> {
         args.vault_path,
         vault_exists,
         args.connect,
+        args.lan_enabled,
         contact_list,
         tor_rx,
     )

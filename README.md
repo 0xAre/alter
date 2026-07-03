@@ -77,7 +77,7 @@ Passphrase berbeda membuka Password Manager biasa. Tidak ada cara membuktikan AL
 
 **Tor built-in** — ALTER menjalankan onion service sendiri. Tidak perlu install atau konfigurasi Tor terpisah.
 
-**LAN-first, Tor fallback** — di satu jaringan: koneksi langsung TCP. Lintas internet: lewat Tor otomatis.
+**Tor-first, LAN opt-in** — default lewat Tor (tanpa jejak di LAN). Aktifkan `--lan` untuk koneksi langsung TCP via mDNS di jaringan yang sama (LAN menyiarkan kehadiran, jadi opt-in demi privasi).
 
 **Transfer file terenkripsi** — kirim file hingga 4 GB langsung lewat sesi. SHA-256 end-to-end. Gambar bisa dilihat inline. Tidak ada relay, tidak ada upload ke cloud.
 
@@ -143,7 +143,7 @@ VAULT v2 (4096 B)
 ## Mulai Pakai
 
 ```
-1.  alter                       # jalankan — LAN aktif seketika, Tor di background
+1.  alter                       # jalankan — Tor di background (LAN off; +--lan utk LAN)
 2.  Tekan [i]                   # tampilkan invite code kamu
 3.  Bagikan ke peer             # via Signal, kertas, atau channel aman lainnya
 4.  Tekan [a] → paste invite    # tambah kontak peer (+ spasi + nickname opsional)
