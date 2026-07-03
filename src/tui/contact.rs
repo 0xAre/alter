@@ -41,10 +41,10 @@ pub(super) fn copy_invite(app: &mut App) {
         Some(k) => k.invite.clone(),
         None => return,
     };
-    match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(invite)) {
-        Ok(()) => app.set_notif_success("[✓] Identity disalin ke clipboard"),
-        Err(_) => app.set_notif_warn("Clipboard tak tersedia — tekan 'i' untuk salin manual"),
-    }
+    // LEAK-2: invite bukan rahasia tapi men-deanonim (pubkey + onion) → tetap
+    // dikecualikan dari clipboard history/cloud. Tanpa auto-clear: user perlu
+    // waktu mem-paste ke kontak.
+    super::clipboard::copy_public(app, invite, "Identity");
 }
 
 /// SEC-13: inject our client auth secret ke keystore arti untuk semua kontak

@@ -122,6 +122,20 @@ VAULT v2 (4096 B)
 
 > v0.5.1 — belum diaudit pihak ketiga. Gunakan dengan pertimbangan risiko yang sesuai.
 
+**⚠ Batas model ancaman (baca sebelum mengandalkan deniability):**
+
+- **Deniability mensyaratkan volume terenkripsi.** Vault memang tampak acak, tetapi
+  ALTER menyisakan artefak lain di disk: state Tor berisi **kunci privat onion service**,
+  cache Tor, daftar kontak terenkripsi, dan file yang kamu pilih simpan. Artefak-artefak
+  ini membuktikan ALTER dipakai. Agar deniability benar-benar berlaku, **simpan seluruh
+  direktori data di volume/partisi terenkripsi** (LUKS, VeraCrypt hidden volume, FileVault,
+  BitLocker). Arahkan lokasinya via `--data-dir` (atau `--vault`).
+- **Snapshot berulang.** Musuh yang punya >1 salinan vault dari waktu berbeda (backup,
+  sync cloud, Volume Shadow Copy) dapat menyimpulkan adanya slot tersembunyi — keterbatasan
+  fundamental hidden-volume (setara VeraCrypt). Full-disk encryption memitigasi ini.
+- **Anti-forensik ≠ anti-malware.** ALTER tidak melindungi dari keylogger, screen capture,
+  atau perangkat yang sudah dikompromikan saat aplikasi berjalan.
+
 </details>
 
 ---

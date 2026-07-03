@@ -48,7 +48,7 @@ pub(super) fn handle_pm_main_key(app: &mut App, key: KeyEvent) -> bool {
             app.pm_search_active = true;
             app.pm_search.clear();
         }
-        KeyCode::Char('n') if !app.pm_is_readonly => {
+        KeyCode::Char('n') => {
             app.pm_add_service.clear();
             app.pm_add_username.clear();
             app.pm_add_password.clear();
@@ -58,19 +58,13 @@ pub(super) fn handle_pm_main_key(app: &mut App, key: KeyEvent) -> bool {
             app.auth_error = None;
             app.screen = Screen::PmAdd;
         }
-        KeyCode::Char('n') => {
-            app.set_notif_warn("Mode baca — passphrase tidak dikenal, tidak bisa tambah entri.");
-        }
-        KeyCode::Char('d') if !app.pm_is_readonly => {
+        KeyCode::Char('d') => {
             let visible = pm_visible_entries(app);
             if visible.is_empty() {
                 app.set_notif_info("Tidak ada entri untuk dihapus.");
             } else {
                 app.pm_pending_delete = Some(visible[app.pm_selected]);
             }
-        }
-        KeyCode::Char('d') => {
-            app.set_notif_warn("Mode baca — tidak bisa hapus entri.");
         }
         KeyCode::Char('k') => {
             // Buka modal backup codes untuk entry yang dipilih
@@ -89,10 +83,7 @@ pub(super) fn handle_pm_main_key(app: &mut App, key: KeyEvent) -> bool {
             let visible = pm_visible_entries(app);
             if !visible.is_empty() {
                 let pass = app.pm_entries[visible[app.pm_selected]].password.clone();
-                match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(pass)) {
-                    Ok(()) => app.set_notif_success("[✓] Password disalin ke clipboard"),
-                    Err(_) => app.set_notif_warn("Clipboard tidak tersedia"),
-                }
+                super::clipboard::copy_secret(app, pass, "Password");
             }
         }
         KeyCode::Char('u') => {
@@ -100,10 +91,7 @@ pub(super) fn handle_pm_main_key(app: &mut App, key: KeyEvent) -> bool {
             let visible = pm_visible_entries(app);
             if !visible.is_empty() {
                 let uname = app.pm_entries[visible[app.pm_selected]].username.clone();
-                match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(uname)) {
-                    Ok(()) => app.set_notif_success("[✓] Username disalin ke clipboard"),
-                    Err(_) => app.set_notif_warn("Clipboard tidak tersedia"),
-                }
+                super::clipboard::copy_secret(app, uname, "Username");
             }
         }
         KeyCode::Enter => {
@@ -195,7 +183,7 @@ fn handle_pm_codes_key(app: &mut App, key: KeyEvent) -> bool {
                 app.pm_codes_selected += 1;
             }
         }
-        KeyCode::Char('n') if !app.pm_is_readonly => {
+        KeyCode::Char('n') => {
             if codes_len >= PM_CODES_MAX {
                 app.set_notif_warn(format!("Maksimum {} codes per entri.", PM_CODES_MAX));
             } else {
@@ -203,7 +191,7 @@ fn handle_pm_codes_key(app: &mut App, key: KeyEvent) -> bool {
                 app.pm_codes_input.clear();
             }
         }
-        KeyCode::Char('m') if !app.pm_is_readonly && codes_len > 0 => {
+        KeyCode::Char('m') if codes_len > 0 => {
             // Toggle used/unused pada code yang dipilih
             let sel = app.pm_codes_selected;
             if let Some(codes) = app.pm_entries[entry_idx].codes.as_mut() {
@@ -223,13 +211,10 @@ fn handle_pm_codes_key(app: &mut App, key: KeyEvent) -> bool {
                 .and_then(|c| c.get(sel))
                 .map(|bc| bc.code.clone());
             if let Some(text) = code_text {
-                match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text)) {
-                    Ok(()) => app.set_notif_success("[✓] Code disalin ke clipboard"),
-                    Err(_) => app.set_notif_warn("Clipboard tidak tersedia"),
-                }
+                super::clipboard::copy_secret(app, text, "Code");
             }
         }
-        KeyCode::Char('d') if !app.pm_is_readonly && codes_len > 0 => {
+        KeyCode::Char('d') if codes_len > 0 => {
             // Hapus code yang dipilih
             let sel = app.pm_codes_selected;
             if let Some(codes) = app.pm_entries[entry_idx].codes.as_mut() {
@@ -378,18 +363,20 @@ fn pm_delete_entry(app: &mut App, idx: usize) {
 }
 
 pub(crate) fn pm_save(app: &mut App) {
-    let (vault_bytes, pm_key) = match (&app.pm_vault_bytes, &app.pm_key) {
-        (Some(v), Some(k)) => (*v.clone(), *k.clone()),
-        _ => {
-            app.set_notif_error("[!] Tidak bisa simpan — state PM tidak valid.");
-            return;
-        }
+    // Ambil vault, master, dan slot aktif. Master dipinjam by-reference (tidak
+    // disalin keluar dari Zeroizing) untuk meminimalkan jejak secret di memori.
+    let (Some(vault_bytes), Some(master), Some(slot)) =
+        (app.pm_vault_bytes.as_deref(), app.pm_master.as_ref(), app.pm_slot)
+    else {
+        app.set_notif_error("[!] Tidak bisa simpan — state PM tidak valid.");
+        return;
     };
 
-    match vault::update_pm(&vault_bytes, &pm_key, &app.pm_entries) {
+    match vault::update_slot_v3(vault_bytes, &**master, slot, &app.pm_entries) {
         Ok(new_vault) => {
-            if vault::write_vault_v2(&app.vault_path, &new_vault).is_ok() {
-                app.pm_vault_bytes = Some(Box::new(new_vault));
+            // new_vault sudah Box<[u8; VAULT_V3_SIZE]> (heap) — jangan re-box.
+            if vault::write_vault_v3(&app.vault_path, &new_vault).is_ok() {
+                app.pm_vault_bytes = Some(new_vault);
                 app.set_notif_success("[✓] Tersimpan.");
             } else {
                 app.set_notif_error("[!] Gagal menulis vault ke disk.");

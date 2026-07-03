@@ -24,6 +24,7 @@
 /// Invariant: tidak ada magic bytes, tidak ada identifier — kedua ukuran vault
 /// tidak bisa dibedakan dari random noise tanpa passphrase yang benar (SEC-05).
 use argon2::{Algorithm, Argon2, Params, Version};
+use blake2::{Blake2s256, Digest};
 use chacha20poly1305::{
     aead::{Aead, AeadCore, KeyInit},
     ChaCha20Poly1305, Key, Nonce,
@@ -173,10 +174,13 @@ const _: () = assert!(VAULT_V2_SIZE == V2_OFF_PAD + V2_PAD_SIZE);
 pub enum VaultVersion {
     V1,
     V2,
+    V3,
     Unknown,
 }
 
 /// Hasil membuka vault v2 — always returns something (never-fail).
+/// v2 legacy: hanya `AlterMode` dibaca runtime (migrasi); sisanya dipakai test.
+#[allow(dead_code)]
 pub enum VaultOpenResult {
     /// Passphrase B cocok → ALTER chat terbuka.
     AlterMode(KeyBundle),
@@ -191,6 +195,7 @@ pub fn detect_version(bytes: &[u8]) -> VaultVersion {
     match bytes.len() {
         VAULT_SIZE => VaultVersion::V1,
         VAULT_V2_SIZE => VaultVersion::V2,
+        VAULT_V3_SIZE => VaultVersion::V3,
         _ => VaultVersion::Unknown,
     }
 }
@@ -200,9 +205,15 @@ pub fn read_vault_raw(path: &std::path::Path) -> Result<Vec<u8>, Error> {
     std::fs::read(path).map_err(Error::Io)
 }
 
-/// Tulis vault v2 ke disk.
-pub fn write_vault_v2(path: &std::path::Path, vault: &[u8; VAULT_V2_SIZE]) -> Result<(), Error> {
-    std::fs::write(path, vault.as_slice()).map_err(Error::Io)
+/// Set izin file ke 0600 (Unix). No-op di platform lain.
+fn set_owner_only(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Parameter Argon2id vault v2 — lebih kuat dari v1 (PRD v0.4, SEC-15):
@@ -235,6 +246,10 @@ fn derive_key_v2(passphrase: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, 
 /// - PM kosong + `passphrase_a` → slot A (Password Manager)
 ///
 /// Salt digenerate secara independen — `key_a` dan `key_b` tidak berkorelasi.
+///
+/// v2 kini legacy: hanya dibaca (`open_v2`) untuk migrasi ke v3. Pembuatan v2
+/// hanya dipakai di test → di-gate `#[cfg(test)]`.
+#[cfg(test)]
 pub fn create_v2(
     bundle: &KeyBundle,
     passphrase_b: &[u8],
@@ -349,7 +364,19 @@ pub fn open_v2(vault: &[u8; VAULT_V2_SIZE], passphrase: &[u8]) -> VaultOpenResul
 
 /// Update slot A (PM entries) vault v2 — slot B tidak berubah.
 ///
-/// Nonce baru di-generate setiap kali untuk semantic security.
+/// Nonce slot A + padding CSPRNG di-generate ulang setiap kali (semantic
+/// security + sedikit mengurangi region statis).
+///
+/// AF-2 (keterbatasan fundamental): di mode PM kita hanya memegang `key_a`,
+/// BUKAN `passphrase_a` (untuk merotasi `salt_a`) maupun `key_b` (untuk
+/// re-enkripsi slot B). Karena itu `salt_a`, `salt_b`, `nonce_b`, dan
+/// `ciphertext_b` tetap byte-identik antar penyimpanan. Musuh dengan >1 snapshot
+/// vault masih bisa menyimpulkan adanya region statis (slot tersembunyi) — ini
+/// setara dengan keterbatasan hidden volume VeraCrypt. Mitigasi sesungguhnya:
+/// simpan seluruh direktori data di volume terenkripsi/tersembunyi (lihat AF-1).
+///
+/// v2 legacy (hanya test) — runtime memakai `update_slot_v3`.
+#[cfg(test)]
 pub fn update_pm(
     vault: &[u8; VAULT_V2_SIZE],
     pm_key: &[u8; 32],
@@ -369,8 +396,298 @@ pub fn update_pm(
     let mut new_vault = *vault;
     new_vault[V2_OFF_NONCE_A..V2_OFF_CT_A].copy_from_slice(&nonce);
     new_vault[V2_OFF_CT_A..V2_OFF_NONCE_B].copy_from_slice(&ct);
+    // Segarkan padding CSPRNG tiap tulis (lihat catatan AF-2 di doc fungsi).
+    OsRng.fill_bytes(&mut new_vault[V2_OFF_PAD..]);
 
     Ok(new_vault)
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Vault v3 — Multi-slot deniable (PD-1/PD-2): setiap passphrase membuka PM
+//  fungsional & persisten; slot ALTER tersembunyi di antara N slot. Tanpa oracle.
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// Layout (tanpa magic, ukuran tetap, indistinguishable dari acak):
+//   [ global_salt (16) ][ slot_0 ][ slot_1 ] ... [ slot_{N-1} ]
+//   slot_i = [ nonce (12) ][ ciphertext = AEAD(key_i, plaintext) (SLOT_PT + 16) ]
+//
+// KDF: master = Argon2id(passphrase, global_salt)  — SATU per unlock.
+//      key_i  = BLAKE2s(master || "…slot" || i)    — cepat, per-slot.
+// (Argon2 lambat mendominasi identifikasi slot → brute-force tetap mahal.)
+//
+// Routing:
+//   - Slot 0 SELALU ALTER (keypair). Passphrase decoy/tak-dikenal DIRUTEKAN ke
+//     slot 1..N-1 = 1 + route(master) mod (N-1) → slot 0 tak pernah ditimpa decoy.
+//   - Unlock: coba slot 0 (ALTER); jika bukan → coba slot rute; jika bukan →
+//     PM kosong yang PERSISTEN di slot rute (never-fail sejati, tanpa oracle).
+//
+// Keterbatasan (didokumentasikan):
+//   - Snapshot berulang: slot yang tak berubah antar-tulis membocorkan strukturnya
+//     (setara hidden volume VeraCrypt) — mitigasi: volume terenkripsi (AF-1).
+//   - Collision: dua passphrase decoy yang rute-nya sama akan saling menimpa
+//     (peluang ~1/(N-1)); slot ALTER TIDAK pernah tertimpa (selalu slot 0).
+
+pub const VAULT_V3_SIZE: usize = V3_SALT_LEN + V3_N_SLOTS * V3_SLOT_SIZE;
+
+const V3_SALT_LEN: usize = 16;
+const V3_N_SLOTS: usize = 32;
+const V3_SLOT_PT: usize = 4096; // plaintext per slot (kapasitas PM ~4091 byte)
+const V3_NONCE: usize = 12;
+const V3_TAG: usize = 16;
+const V3_SLOT_CT: usize = V3_SLOT_PT + V3_TAG;
+const V3_SLOT_SIZE: usize = V3_NONCE + V3_SLOT_CT;
+
+// Slot plaintext: [type(1)][payload][CSPRNG pad ke V3_SLOT_PT]
+const V3_SLOT_TYPE_PM: u8 = 0;
+const V3_SLOT_TYPE_ALTER: u8 = 1;
+const V3_PM_LEN_PREFIX: usize = 4; // u32 LE json_len
+const V3_PM_JSON_MAX: usize = V3_SLOT_PT - 1 - V3_PM_LEN_PREFIX;
+
+// KDF domain separation
+const V3_KDF_SLOT: &[u8] = b"alter-vault-v3-slot";
+const V3_KDF_ROUTE: &[u8] = b"alter-vault-v3-route";
+
+/// Hasil membuka vault v3 — SELALU sesuatu (never-fail, tanpa oracle).
+pub enum VaultOpenResultV3 {
+    /// Passphrase membuka slot ALTER → chat.
+    AlterMode(KeyBundle),
+    /// Passphrase membuka PM (dikenal maupun tak-dikenal) yang persisten di `slot`.
+    /// `master` diperlukan untuk menyimpan kembali (derive key slot). Pemanggil
+    /// WAJIB menyimpannya dalam `Zeroizing`.
+    PmMode { pm_entries: Vec<PmEntry>, master: [u8; 32], slot: usize },
+}
+
+fn v3_slot_offset(slot: usize) -> usize {
+    V3_SALT_LEN + slot * V3_SLOT_SIZE
+}
+
+/// Alokasikan buffer vault v3 langsung di HEAP (bukan stack). PENTING: vault v3
+/// ~129 KB; membuat `[u8; VAULT_V3_SIZE]` di stack meng-overflow stack thread
+/// utama (1 MB di Windows). Selalu lewat Box.
+fn v3_boxed_zeros() -> Box<[u8; VAULT_V3_SIZE]> {
+    vec![0u8; VAULT_V3_SIZE]
+        .into_boxed_slice()
+        .try_into()
+        .expect("ukuran cocok VAULT_V3_SIZE")
+}
+
+/// master = Argon2id(passphrase, global_salt) — parameter sama dengan v2 (m=64MiB).
+fn v3_master(passphrase: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, Error> {
+    derive_key_v2(passphrase, salt)
+}
+
+/// key_i = BLAKE2s(master || domain || slot_le) — kunci enkripsi slot ke-i.
+fn v3_slot_key(master: &[u8; 32], slot: usize) -> Zeroizing<[u8; 32]> {
+    let mut h = Blake2s256::new();
+    h.update(master);
+    h.update(V3_KDF_SLOT);
+    h.update((slot as u32).to_le_bytes());
+    let d = h.finalize();
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&d);
+    out
+}
+
+/// Slot tujuan untuk passphrase non-ALTER: 1..N-1 (slot 0 dicadangkan ALTER).
+fn v3_route_slot(master: &[u8; 32]) -> usize {
+    let mut h = Blake2s256::new();
+    h.update(master);
+    h.update(V3_KDF_ROUTE);
+    let d = h.finalize();
+    let v = u64::from_le_bytes(d[..8].try_into().unwrap());
+    1 + (v % (V3_N_SLOTS as u64 - 1)) as usize
+}
+
+/// Bangun plaintext slot untuk PM entries (fixed V3_SLOT_PT, sisa CSPRNG).
+fn v3_build_pm_plaintext(entries: &[PmEntry]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let json = serde_json::to_vec(&PmStore { entries: entries.to_vec() })
+        .map_err(|_| Error::PmFull)?;
+    if json.len() > V3_PM_JSON_MAX {
+        return Err(Error::PmFull);
+    }
+    let mut out = Zeroizing::new(vec![0u8; V3_SLOT_PT]);
+    out[0] = V3_SLOT_TYPE_PM;
+    out[1..1 + V3_PM_LEN_PREFIX].copy_from_slice(&(json.len() as u32).to_le_bytes());
+    let body = 1 + V3_PM_LEN_PREFIX;
+    out[body..body + json.len()].copy_from_slice(&json);
+    OsRng.fill_bytes(&mut out[body + json.len()..]);
+    Ok(out)
+}
+
+/// Bangun plaintext slot untuk keypair ALTER.
+fn v3_build_alter_plaintext(bundle: &KeyBundle) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(vec![0u8; V3_SLOT_PT]);
+    out[0] = V3_SLOT_TYPE_ALTER;
+    out[1..33].copy_from_slice(bundle.identity.secret_bytes());
+    out[33..65].copy_from_slice(&bundle.noise.secret_bytes());
+    OsRng.fill_bytes(&mut out[65..]);
+    out
+}
+
+enum V3SlotContent {
+    Pm(Vec<PmEntry>),
+    Alter(KeyBundle),
+    Unknown,
+}
+
+/// Parse plaintext slot yang SUDAH terdekripsi & terautentikasi.
+fn v3_parse_slot(plain: &[u8]) -> V3SlotContent {
+    if plain.is_empty() {
+        return V3SlotContent::Unknown;
+    }
+    match plain[0] {
+        V3_SLOT_TYPE_PM => {
+            if plain.len() < 1 + V3_PM_LEN_PREFIX {
+                return V3SlotContent::Pm(Vec::new());
+            }
+            let len = u32::from_le_bytes(plain[1..5].try_into().unwrap()) as usize;
+            let body = 1 + V3_PM_LEN_PREFIX;
+            if len > V3_PM_JSON_MAX || body + len > plain.len() {
+                return V3SlotContent::Pm(Vec::new());
+            }
+            match serde_json::from_slice::<PmStore>(&plain[body..body + len]) {
+                Ok(store) => V3SlotContent::Pm(store.entries),
+                Err(_) => V3SlotContent::Pm(Vec::new()),
+            }
+        }
+        V3_SLOT_TYPE_ALTER => {
+            if plain.len() < 65 {
+                return V3SlotContent::Unknown;
+            }
+            let mut ed = [0u8; 32];
+            let mut xk = [0u8; 32];
+            ed.copy_from_slice(&plain[1..33]);
+            xk.copy_from_slice(&plain[33..65]);
+            V3SlotContent::Alter(KeyBundle {
+                identity: IdentityKey::from_secret_bytes(ed),
+                noise: NoiseKey::from_secret_bytes(xk),
+            })
+        }
+        _ => V3SlotContent::Unknown,
+    }
+}
+
+/// Enkripsi & tempatkan plaintext ke slot ke-i (nonce baru).
+fn v3_seal_slot(
+    vault: &mut [u8; VAULT_V3_SIZE],
+    slot: usize,
+    master: &[u8; 32],
+    plaintext: &[u8],
+) -> Result<(), Error> {
+    let key = v3_slot_key(master, slot);
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&*key));
+    let ct = cipher
+        .encrypt(&nonce, plaintext)
+        .map_err(|_| Error::Encryption)?;
+    debug_assert_eq!(ct.len(), V3_SLOT_CT);
+    let off = v3_slot_offset(slot);
+    vault[off..off + V3_NONCE].copy_from_slice(&nonce);
+    vault[off + V3_NONCE..off + V3_SLOT_SIZE].copy_from_slice(&ct);
+    Ok(())
+}
+
+/// Coba dekripsi slot ke-i dengan `master`. None = tidak terautentikasi.
+fn v3_open_slot(
+    vault: &[u8; VAULT_V3_SIZE],
+    slot: usize,
+    master: &[u8; 32],
+) -> Option<Zeroizing<Vec<u8>>> {
+    let key = v3_slot_key(master, slot);
+    let off = v3_slot_offset(slot);
+    let nonce = Nonce::from_slice(&vault[off..off + V3_NONCE]);
+    let ct = &vault[off + V3_NONCE..off + V3_SLOT_SIZE];
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&*key));
+    cipher.decrypt(nonce, ct).ok().map(Zeroizing::new)
+}
+
+/// Buat vault v3 baru: slot 0 = ALTER (pass_alter), slot rute = PM decoy kosong
+/// (pass_decoy). Semua slot lain diisi acak (indistinguishable).
+pub fn create_v3(
+    bundle: &KeyBundle,
+    pass_alter: &[u8],
+    pass_decoy: &[u8],
+) -> Result<Box<[u8; VAULT_V3_SIZE]>, Error> {
+    let mut salt = [0u8; V3_SALT_LEN];
+    OsRng.fill_bytes(&mut salt);
+
+    // Isi SELURUH vault acak dulu → slot yang tak dipakai tak bisa dibedakan.
+    let mut vault = v3_boxed_zeros();
+    OsRng.fill_bytes(&mut vault[..]);
+    vault[..V3_SALT_LEN].copy_from_slice(&salt);
+
+    // Slot 0: ALTER keypair.
+    let master_a = v3_master(pass_alter, &salt)?;
+    let alter_pt = v3_build_alter_plaintext(bundle);
+    v3_seal_slot(&mut vault, 0, &master_a, &alter_pt)?;
+
+    // Slot rute: PM decoy kosong.
+    let master_d = v3_master(pass_decoy, &salt)?;
+    let pos = v3_route_slot(&master_d);
+    let empty_pm = v3_build_pm_plaintext(&[])?;
+    v3_seal_slot(&mut vault, pos, &master_d, &empty_pm)?;
+
+    Ok(vault)
+}
+
+/// Buka vault v3 — never-fail (selalu AlterMode atau PmMode).
+pub fn open_v3(vault: &[u8; VAULT_V3_SIZE], passphrase: &[u8]) -> VaultOpenResultV3 {
+    let salt = &vault[..V3_SALT_LEN];
+    let master = match v3_master(passphrase, salt) {
+        Ok(m) => m,
+        // Argon2 dgn param valid praktis tak pernah gagal; fallback aman.
+        Err(_) => return VaultOpenResultV3::PmMode { pm_entries: Vec::new(), master: [0u8; 32], slot: 1 },
+    };
+
+    // Slot 0 → ALTER?
+    if let Some(plain) = v3_open_slot(vault, 0, &master) {
+        if let V3SlotContent::Alter(bundle) = v3_parse_slot(&plain) {
+            return VaultOpenResultV3::AlterMode(bundle);
+        }
+    }
+
+    // Slot rute → PM (dikenal atau tak-dikenal → kosong tapi persisten).
+    let pos = v3_route_slot(&master);
+    if let Some(plain) = v3_open_slot(vault, pos, &master) {
+        if let V3SlotContent::Pm(entries) = v3_parse_slot(&plain) {
+            return VaultOpenResultV3::PmMode { pm_entries: entries, master: *master, slot: pos };
+        }
+    }
+    VaultOpenResultV3::PmMode { pm_entries: Vec::new(), master: *master, slot: pos }
+}
+
+/// Tulis ulang isi PM ke `slot` (nonce baru). Slot lain tak berubah.
+pub fn update_slot_v3(
+    vault: &[u8; VAULT_V3_SIZE],
+    master: &[u8; 32],
+    slot: usize,
+    entries: &[PmEntry],
+) -> Result<Box<[u8; VAULT_V3_SIZE]>, Error> {
+    let plain = v3_build_pm_plaintext(entries)?;
+    let mut out = v3_boxed_zeros();
+    out[..].copy_from_slice(&vault[..]);
+    v3_seal_slot(&mut out, slot, master, &plain)?;
+    Ok(out)
+}
+
+/// Tulis vault v3 ke disk secara atomik + izin ketat (sama semantik `write_vault_v2`).
+pub fn write_vault_v3(path: &std::path::Path, vault: &[u8; VAULT_V3_SIZE]) -> Result<(), Error> {
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("id.key");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
+    std::fs::write(&tmp, vault.as_slice()).map_err(Error::Io)?;
+    set_owner_only(&tmp);
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => {
+            set_owner_only(path);
+            Ok(())
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, vault.as_slice()).map_err(Error::Io)?;
+            set_owner_only(path);
+            Ok(())
+        }
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -381,6 +698,105 @@ pub fn update_pm(
 mod tests {
     use super::*;
     use crate::identity::pm::PmEntry;
+
+    // ─── Vault v3 multi-slot tests (PD-1/PD-2) ─────────────────────────────
+
+    #[test]
+    fn v3_size_is_fixed() {
+        assert_eq!(VAULT_V3_SIZE, 16 + 32 * (12 + 4096 + 16));
+    }
+
+    #[test]
+    fn v3_roundtrip_alter_mode() {
+        let bundle = KeyBundle::generate();
+        let ed = bundle.identity.public_key().to_bytes();
+        let np = bundle.noise.public_bytes();
+        let vault = create_v3(&bundle, b"alter-pass", b"decoy-pass").unwrap();
+        assert_eq!(vault.len(), VAULT_V3_SIZE);
+        match open_v3(&vault, b"alter-pass") {
+            VaultOpenResultV3::AlterMode(b) => {
+                assert_eq!(b.identity.public_key().to_bytes(), ed);
+                assert_eq!(b.noise.public_bytes(), np);
+            }
+            _ => panic!("harus AlterMode"),
+        }
+    }
+
+    #[test]
+    fn v3_decoy_pm_persists() {
+        let bundle = KeyBundle::generate();
+        let vault = create_v3(&bundle, b"alter-pass", b"decoy-pass").unwrap();
+        // Decoy passphrase → PM kosong tapi persisten.
+        let (master, slot) = match open_v3(&vault, b"decoy-pass") {
+            VaultOpenResultV3::PmMode { pm_entries, master, slot } => {
+                assert!(pm_entries.is_empty());
+                (master, slot)
+            }
+            _ => panic!("harus PmMode"),
+        };
+        let entries = vec![PmEntry { id: 1, service: "x.com".into(), username: "u".into(), password: "p".into(), codes: None }];
+        let vault2 = update_slot_v3(&vault, &master, slot, &entries).unwrap();
+        match open_v3(&vault2, b"decoy-pass") {
+            VaultOpenResultV3::PmMode { pm_entries, .. } => {
+                assert_eq!(pm_entries.len(), 1);
+                assert_eq!(pm_entries[0].service, "x.com");
+            }
+            _ => panic!("harus PmMode"),
+        }
+        // ALTER tetap utuh setelah decoy menyimpan.
+        assert!(matches!(open_v3(&vault2, b"alter-pass"), VaultOpenResultV3::AlterMode(_)));
+    }
+
+    #[test]
+    fn v3_never_fail_unknown_passphrase_persists() {
+        // PD-1/PD-2: passphrase TAK-DIKENAL membuka PM kosong yang PERSISTEN —
+        // tidak ada state read-only / oracle. Edit tersimpan & terbaca ulang.
+        let bundle = KeyBundle::generate();
+        let vault = create_v3(&bundle, b"alter-pass", b"decoy-pass").unwrap();
+        let (master, slot) = match open_v3(&vault, b"totally-unknown-xyz") {
+            VaultOpenResultV3::PmMode { pm_entries, master, slot } => {
+                assert!(pm_entries.is_empty());
+                (master, slot)
+            }
+            VaultOpenResultV3::AlterMode(_) => panic!("tak boleh AlterMode"),
+        };
+        let entries = vec![PmEntry { id: 9, service: "s".into(), username: "u".into(), password: "p".into(), codes: None }];
+        let vault2 = update_slot_v3(&vault, &master, slot, &entries).unwrap();
+        match open_v3(&vault2, b"totally-unknown-xyz") {
+            VaultOpenResultV3::PmMode { pm_entries, .. } => assert_eq!(pm_entries.len(), 1),
+            _ => panic!("harus PmMode & persisten"),
+        }
+        // ALTER & decoy tetap utuh (unknown dirutekan ke slot lain, bukan 0).
+        assert!(matches!(open_v3(&vault2, b"alter-pass"), VaultOpenResultV3::AlterMode(_)));
+    }
+
+    #[test]
+    fn v3_dual_isolation() {
+        let bundle = KeyBundle::generate();
+        let vault = create_v3(&bundle, b"AA", b"BB").unwrap();
+        assert!(matches!(open_v3(&vault, b"AA"), VaultOpenResultV3::AlterMode(_)));
+        assert!(matches!(open_v3(&vault, b"BB"), VaultOpenResultV3::PmMode { .. }));
+    }
+
+    #[test]
+    fn v3_looks_random_no_magic() {
+        let bundle = KeyBundle::generate();
+        let v1 = create_v3(&bundle, b"a", b"b").unwrap();
+        let v2 = create_v3(&bundle, b"a", b"b").unwrap();
+        assert_ne!(&v1[..], &v2[..], "salt/nonce acak → vault berbeda tiap create");
+    }
+
+    #[test]
+    fn v3_route_never_targets_alter_slot() {
+        // Properti kunci: slot rute selalu 1..N-1, tak pernah slot 0 (ALTER).
+        for i in 0u8..40 {
+            let mut master = [0u8; 32];
+            master[0] = i;
+            master[7] = i.wrapping_mul(37);
+            let s = v3_route_slot(&master);
+            assert!((1..V3_N_SLOTS).contains(&s), "rute {s} keluar rentang");
+        }
+    }
 
     // ─── Vault v2 tests (9 checklist wajib PRD v0.4 Bagian 5.4) ────────────
 

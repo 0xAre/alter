@@ -429,8 +429,10 @@ fn handle_received_file_key(app: &mut App, key: KeyEvent) -> bool {
                 match save_received_file(&name, &data) {
                     Ok(path) => {
                         data.zeroize();
-                        app.messages.push(ChatLine::system(format!("↓ [✓] '{name}' disimpan.")));
-                        app.set_notif_success(format!("↓ Disimpan: {}", path.display()));
+                        app.messages.push(ChatLine::system(format!(
+                            "↓ [✓] '{name}' disimpan (⚠ plaintext di disk — hapus manual bila perlu anti-forensik)."
+                        )));
+                        app.set_notif_warn(format!("↓ Disimpan (jejak disk): {}", path.display()));
                     }
                     Err(e) => {
                         data.zeroize();
@@ -582,8 +584,8 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 .unwrap_or("application/octet-stream");
             let is_image = mime.starts_with("image/") && data.len() <= 10 * 1024 * 1024;
             app.messages.push(ChatLine::system(format!(
-                "↓ File diterima: '{name}' — [S] Simpan  {}[T] Tolak",
-                if is_image { "[L] Lihat  " } else { "" }
+                "↓ File diterima: '{name}' — [S] Simpan ke disk (⚠ meninggalkan jejak)  {}[T] Tolak (wipe)",
+                if is_image { "[L] Lihat (hanya RAM)  " } else { "" }
             )));
             app.file_transfer = FileTransferUiState::Received { name, data, is_image };
         }

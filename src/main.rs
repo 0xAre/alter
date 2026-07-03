@@ -34,6 +34,10 @@ struct Args {
     offline: bool,
     /// SEC-09: nama proses generik — visible di `ps aux` / Task Manager.
     process_name: Option<String>,
+    /// AF-1d: simpan state/cache Tor di direktori sementara (tmpfs/OS temp) yang
+    /// dihapus saat keluar — tidak ada kunci onion service persisten di disk.
+    /// Konsekuensi: alamat .onion berganti tiap sesi (invite harus dibagi ulang).
+    ephemeral_tor: bool,
 }
 
 /// Home directory cross-platform (USERPROFILE di Windows, HOME di Unix).
@@ -57,23 +61,33 @@ fn default_vault_path() -> PathBuf {
 impl Args {
     fn parse() -> Result<Self, String> {
         let mut print_id = false;
-        let mut vault_path = default_vault_path();
+        // AF-1c: lacak --vault & --data-dir terpisah; vault_path dihitung di akhir
+        // dengan presedensi --vault > --data-dir/ALTER_DATA_DIR > default.
+        let mut vault_arg: Option<PathBuf> = None;
+        let mut data_dir_arg: Option<PathBuf> = None;
         let mut listen: Option<u16> = None;
         let mut dial: Option<SocketAddr> = None;
         let mut add_invite = None;
         let mut add_name = None;
         let mut offline = false;
         let mut process_name: Option<String> = None;
+        let mut ephemeral_tor = false;
 
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "id" => print_id = true,
                 "--vault" => {
-                    vault_path = PathBuf::from(
+                    vault_arg = Some(PathBuf::from(
                         it.next().ok_or("--vault butuh argumen path")?,
-                    );
+                    ));
                 }
+                "--data-dir" => {
+                    data_dir_arg = Some(PathBuf::from(
+                        it.next().ok_or("--data-dir butuh argumen path")?,
+                    ));
+                }
+                "--ephemeral-tor" => ephemeral_tor = true,
                 "--listen" => {
                     let p = it.next().ok_or("--listen butuh argumen port")?;
                     listen = Some(p.parse().map_err(|_| "port tidak valid")?);
@@ -105,6 +119,16 @@ impl Args {
             (None, None) => ConnectKind::Auto,
         };
 
+        // AF-1c: resolusi lokasi vault. --data-dir bisa juga dari env ALTER_DATA_DIR
+        // (memudahkan menaruh seluruh data di volume terenkripsi dengan nama netral).
+        let data_dir = data_dir_arg
+            .or_else(|| std::env::var_os("ALTER_DATA_DIR").map(PathBuf::from));
+        let vault_path = match (vault_arg, data_dir) {
+            (Some(v), _) => v,
+            (None, Some(d)) => d.join("id.key"),
+            (None, None) => default_vault_path(),
+        };
+
         Ok(Args {
             print_id,
             vault_path,
@@ -113,6 +137,7 @@ impl Args {
             add_name,
             offline,
             process_name,
+            ephemeral_tor,
         })
     }
 }
@@ -127,6 +152,10 @@ Penggunaan:
 
 Opsi:
   --vault <path>          Lokasi file vault (default: ~/.alter/id.key)
+  --data-dir <path>       Base direktori data (vault + state Tor). Taruh di volume
+                          terenkripsi untuk anti-forensik. Env: ALTER_DATA_DIR
+  --ephemeral-tor         State Tor di direktori sementara (dihapus saat keluar) —
+                          tanpa kunci onion persisten; alamat .onion ganti tiap sesi
   --add <invite>          Pra-muat satu kontak dari invite code
   --name <nickname>       Nickname untuk kontak --add
   --listen <port>         Paksa mode responder (listen) — untuk testing 1 mesin
@@ -140,17 +169,30 @@ badge berubah jadi TOR+LAN saat siap. Passphrase id dibaca dari env ALTER_PASSPH
         .to_string()
 }
 
+/// Base direktori sementara untuk state Tor ephemeral (AF-1d). Deterministik
+/// per-proses supaya `tor_dirs` dan guard cleanup menunjuk lokasi yang sama.
+fn ephemeral_tor_base() -> PathBuf {
+    std::env::temp_dir().join(format!("alter-eph-{}", std::process::id()))
+}
+
 /// Hitung path absolut (string) untuk cache & state dir Tor, diturunkan dari
 /// nama file vault supaya dua instance (vault berbeda) tidak bentrok state.
-fn tor_dirs(vault_path: &std::path::Path) -> (String, String) {
+///
+/// `ephemeral` (AF-1d): letakkan di direktori sementara OS alih-alih di samping
+/// vault — tidak ada kunci onion service persisten yang tertinggal di disk.
+fn tor_dirs(vault_path: &std::path::Path, ephemeral: bool) -> (String, String) {
     let stem = vault_path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "alter".to_string());
-    let parent = vault_path.parent().filter(|p| !p.as_os_str().is_empty());
-    let base = match parent {
-        Some(p) => p.to_path_buf(),
-        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    let base = if ephemeral {
+        ephemeral_tor_base()
+    } else {
+        let parent = vault_path.parent().filter(|p| !p.as_os_str().is_empty());
+        match parent {
+            Some(p) => p.to_path_buf(),
+            None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        }
     };
     let cache = base.join(format!("{stem}-tcache"));
     let state = base.join(format!("{stem}-tstate"));
@@ -158,6 +200,17 @@ fn tor_dirs(vault_path: &std::path::Path) -> (String, String) {
         cache.to_string_lossy().to_string(),
         state.to_string_lossy().to_string(),
     )
+}
+
+/// Guard: hapus direktori state Tor ephemeral saat keluar (best-effort). Drop
+/// berjalan pada return normal & unwind panic (bukan `process::exit`).
+struct EphemeralTorCleanup(Option<PathBuf>);
+impl Drop for EphemeralTorCleanup {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
 }
 
 /// Baca passphrase tanpa echo: dari env (otomasi) atau crossterm raw mode (interaktif).
@@ -203,7 +256,7 @@ fn read_passphrase(prompt: &str) -> Result<Zeroizing<String>, Error> {
 
 /// Muat vault dari disk, atau buat identitas baru bila belum ada.
 fn load_or_create_vault(path: &std::path::Path) -> Result<KeyBundle, Error> {
-    use vault::{VaultOpenResult, VaultVersion};
+    use vault::{VaultOpenResult, VaultOpenResultV3, VaultVersion};
 
     if path.exists() {
         let raw = vault::read_vault_raw(path)?;
@@ -222,11 +275,21 @@ fn load_or_create_vault(path: &std::path::Path) -> Result<KeyBundle, Error> {
                     _ => Err(Error::Decryption),
                 }
             }
+            VaultVersion::V3 => {
+                // Box (heap): vault v3 ~129 KB — jangan di stack (overflow thread utama).
+                let bytes: Box<[u8; vault::VAULT_V3_SIZE]> =
+                    raw.into_boxed_slice().try_into().map_err(|_| Error::Decryption)?;
+                match vault::open_v3(&bytes, pass.as_bytes()) {
+                    VaultOpenResultV3::AlterMode(bundle) => Ok(bundle),
+                    // `id` hanya butuh identitas ALTER; passphrase PM/decoy ditolak.
+                    _ => Err(Error::Decryption),
+                }
+            }
             VaultVersion::Unknown => Err(Error::Decryption),
         }
     } else {
         println!("Vault tidak ditemukan di {}.", path.display());
-        println!("Membuat identitas baru (format v2).");
+        println!("Membuat identitas baru (format v3 multi-slot).");
         let pass_b = read_passphrase("Buat passphrase ALTER: ")?;
         if pass_b.is_empty() {
             return Err(Error::KeyDerivation);
@@ -236,8 +299,8 @@ fn load_or_create_vault(path: &std::path::Path) -> Result<KeyBundle, Error> {
             return Err(Error::KeyDerivation);
         }
         let bundle = KeyBundle::generate();
-        let vault_bytes = vault::create_v2(&bundle, pass_b.as_bytes(), pass_a.as_bytes())?;
-        vault::write_vault_v2(path, &vault_bytes)?;
+        let vault_bytes = vault::create_v3(&bundle, pass_b.as_bytes(), pass_a.as_bytes())?;
+        vault::write_vault_v3(path, &vault_bytes)?;
         println!("Identitas dibuat dan disimpan.");
         Ok(bundle)
     }
@@ -248,6 +311,13 @@ async fn real_main(args: Args) -> Result<(), Error> {
     if let Some(parent) = args.vault_path.parent() {
         if !parent.as_os_str().is_empty() {
             let _ = std::fs::create_dir_all(parent);
+            // CFG-1: di Unix, kunci direktori data ke 0700 agar fs-mistrust arti
+            // menerima state dir (kunci onion) & user lain tak bisa membacanya.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
     }
 
@@ -259,10 +329,17 @@ async fn real_main(args: Args) -> Result<(), Error> {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
 
+    // AF-1d: bila ephemeral, hapus direktori state Tor sementara saat keluar.
+    let _eph_cleanup = if online && args.ephemeral_tor {
+        EphemeralTorCleanup(Some(ephemeral_tor_base()))
+    } else {
+        EphemeralTorCleanup(None)
+    };
+
     // Subcommand `id`: butuh onion sinkron (bootstrap dulu bila online).
     if args.print_id {
         let onion = if online {
-            let (cache_dir, state_dir) = tor_dirs(&args.vault_path);
+            let (cache_dir, state_dir) = tor_dirs(&args.vault_path, args.ephemeral_tor);
             eprintln!("Bootstrap Tor untuk ambil onion address (~30-60 dtk)…");
             match TorContext::launch(&cache_dir, &state_dir, "alter-room", &[]).await {
                 Ok(ctx) => Some(ctx.onion_address.clone()),
@@ -330,7 +407,7 @@ async fn real_main(args: Args) -> Result<(), Error> {
     // vault unlock, langsung dengan restricted discovery keys yang benar.
     // (Pola lama launch-publik-lalu-restart menabrak lock file service sendiri.)
     let tor_rx = if online {
-        let (cache_dir, state_dir) = tor_dirs(&args.vault_path);
+        let (cache_dir, state_dir) = tor_dirs(&args.vault_path, args.ephemeral_tor);
         let (tx, rx) = mpsc::unbounded_channel::<Result<BootstrappedTor, String>>();
         tokio::spawn(async move {
             let result = TorContext::bootstrap(&cache_dir, &state_dir)
@@ -356,9 +433,14 @@ async fn real_main(args: Args) -> Result<(), Error> {
 }
 
 fn main() {
-    // Dev convenience di Windows: lewati cek permission fs-mistrust.
-    // WAJIB sebelum tokio runtime di-build — set_var unsafe di multi-thread (Rust ≥ 1.83).
-    if std::env::var("FS_MISTRUST_DISABLE_PERMISSIONS_CHECKS").is_err() {
+    // CFG-1: fs-mistrust (arti) melindungi direktori state/cache Tor yang berisi
+    // kunci privat onion service & client-auth. Model permission POSIX-nya tidak
+    // berlaku di Windows (NTFS ACL) sehingga arti akan menolak berjalan — jadi
+    // nonaktifkan HANYA di Windows. Di Unix biarkan AKTIF agar arti menuntut
+    // ~/.alter/*-tstate mode 0700 (mencegah user lain membaca kunci onion).
+    // WAJIB sebelum tokio runtime di-build (set_var tidak aman di multi-thread).
+    #[cfg(windows)]
+    if std::env::var_os("FS_MISTRUST_DISABLE_PERMISSIONS_CHECKS").is_none() {
         std::env::set_var("FS_MISTRUST_DISABLE_PERMISSIONS_CHECKS", "true");
     }
 

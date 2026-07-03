@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use super::theme::{ACCENT, DIM, ERROR, LOGO, SPINNER, SPINNER_LEN, TEXT};
+use super::theme::{ACCENT, DIM, ERROR, LOGO, SPINNER, SPINNER_LEN, TEXT, WARNING};
 use super::helpers::{centered_rect_abs, d, k, render_footer};
 use super::super::app::App;
 use super::super::types::{CreatePhase, Screen};
@@ -246,6 +246,25 @@ pub(super) fn render_onboard(f: &mut Frame, _app: &App) {
     lines.push(Line::from(vec![
         Span::styled("       ", Style::default()),
         Span::styled("Koneksi terputus tidak bisa dilanjutkan.", Style::default().fg(DIM)),
+    ]));
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("  ●  ", Style::default().fg(WARNING)),
+        Span::styled("Deniability butuh volume terenkripsi.", Style::default().fg(TEXT)),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled("       ", Style::default()),
+        Span::styled(
+            "Simpan folder data di disk/partisi terenkripsi (LUKS, VeraCrypt,",
+            Style::default().fg(DIM),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled("       ", Style::default()),
+        Span::styled(
+            "FileVault, BitLocker) — state Tor & vault menyisakan jejak.",
+            Style::default().fg(DIM),
+        ),
     ]));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(

@@ -6,7 +6,6 @@ use zeroize::Zeroize;
 use crate::contacts;
 use crate::identity::vault;
 use crate::identity::keypair::KeyBundle;
-use crate::platform;
 
 use super::app::{App, build_self_keys, refresh_invite};
 use super::contact::{inject_all_client_auth_keys, load_contacts_into, trigger_service_launch};
@@ -56,16 +55,31 @@ pub(super) fn compute_unlock(bytes: Vec<u8>, passphrase: &[u8]) -> UnlockCompute
             }
         }
         vault::VaultVersion::V2 => {
+            // Vault v2 lama: migrasi ke v3 HANYA lewat passphrase ALTER (agar
+            // identitas/keypair terjaga). Passphrase decoy/tak-dikenal ditolak
+            // sampai migrasi selesai — v2 legacy, migrasi satu kali.
             let v2: [u8; vault::VAULT_V2_SIZE] = match bytes.try_into() {
                 Ok(v) => v,
                 Err(_) => return UnlockComputed::Err("Vault tidak valid.".into()),
             };
             match vault::open_v2(&v2, passphrase) {
-                vault::VaultOpenResult::AlterMode(bundle) => UnlockComputed::AlterMode(bundle),
-                vault::VaultOpenResult::PmMode { pm_entries, pm_key } => {
-                    UnlockComputed::PmMode { pm_entries, pm_key, vault: Box::new(v2) }
+                vault::VaultOpenResult::AlterMode(bundle) => UnlockComputed::NeedsMigration(bundle),
+                _ => UnlockComputed::Err(
+                    "Vault format lama. Masuk dengan passphrase ALTER untuk migrasi ke format baru.".into(),
+                ),
+            }
+        }
+        vault::VaultVersion::V3 => {
+            // Box (heap): vault v3 ~129 KB — jangan di stack (overflow thread).
+            let v3: Box<[u8; vault::VAULT_V3_SIZE]> = match bytes.into_boxed_slice().try_into() {
+                Ok(v) => v,
+                Err(_) => return UnlockComputed::Err("Vault tidak valid.".into()),
+            };
+            match vault::open_v3(&v3, passphrase) {
+                vault::VaultOpenResultV3::AlterMode(bundle) => UnlockComputed::AlterMode(bundle),
+                vault::VaultOpenResultV3::PmMode { pm_entries, master, slot } => {
+                    UnlockComputed::PmMode { pm_entries, master, slot, vault: v3 }
                 }
-                vault::VaultOpenResult::EmptyPm => UnlockComputed::EmptyPm(Box::new(v2)),
             }
         }
         vault::VaultVersion::Unknown => {
@@ -82,6 +96,7 @@ pub(super) fn apply_unlock_result(app: &mut App, computed: UnlockComputed) {
             app.pass_input.zeroize();
             app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
             app.keys = Some(build_self_keys(&bundle, None));
+            app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
             refresh_invite(app);
             app.auth_error = None;
             load_contacts_into(app);
@@ -93,22 +108,13 @@ pub(super) fn apply_unlock_result(app: &mut App, computed: UnlockComputed) {
             app.init_start_tick = app.tick_count;
             app.screen = Screen::Init;
         }
-        UnlockComputed::PmMode { pm_entries, pm_key, vault } => {
+        UnlockComputed::PmMode { pm_entries, master, slot, vault } => {
             app.pass_input.zeroize();
             app.pm_entries = pm_entries;
-            let mut zk = zeroize::Zeroizing::new(pm_key);
-            platform::try_mlock((&mut *zk).as_mut_ptr(), 32);
-            app.pm_key = Some(zk);
+            app.pm_master = Some(zeroize::Zeroizing::new(master));
+            app.pm_slot = Some(slot);
+            app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
             app.pm_vault_bytes = Some(vault);
-            app.pm_is_readonly = false;
-            app.screen = Screen::PmMain;
-        }
-        UnlockComputed::EmptyPm(vault) => {
-            app.pass_input.zeroize();
-            app.pm_entries = Vec::new();
-            app.pm_key = None;
-            app.pm_vault_bytes = Some(vault);
-            app.pm_is_readonly = true;
             app.screen = Screen::PmMain;
         }
         UnlockComputed::NeedsMigration(bundle) => {
@@ -181,7 +187,7 @@ pub(super) fn handle_create_key(app: &mut App, key: KeyEvent) -> bool {
                     app.pm_pass_confirm.zeroize();
                     app.create_phase = CreatePhase::PmPass;
                 } else {
-                    match create_vault_v2(app) {
+                    match create_vault_v3(app) {
                         Ok(()) => {
                             app.pass_input.zeroize();
                             app.pass_confirm.zeroize();
@@ -217,16 +223,17 @@ pub(super) fn handle_init_key(app: &mut App, key: KeyEvent) -> bool {
     false
 }
 
-fn create_vault_v2(app: &mut App) -> Result<(), crate::error::Error> {
+fn create_vault_v3(app: &mut App) -> Result<(), crate::error::Error> {
     let bundle = KeyBundle::generate();
-    let v2 = vault::create_v2(
+    let v3 = vault::create_v3(
         &bundle,
-        app.pass_input.as_bytes(),
-        app.pm_pass_input.as_bytes(),
+        app.pass_input.as_bytes(),   // slot ALTER
+        app.pm_pass_input.as_bytes(), // slot decoy PM
     )?;
-    vault::write_vault_v2(&app.vault_path, &v2)?;
+    vault::write_vault_v3(&app.vault_path, &v3)?;
     app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
     app.keys = Some(build_self_keys(&bundle, None));
+    app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
     refresh_invite(app);
     load_contacts_into(app);
     Ok(())
@@ -286,21 +293,19 @@ pub(super) fn do_migrate(app: &mut App) {
         }
     };
 
-    let v2 = match vault::create_v2(
+    let v3 = match vault::create_v3(
         &bundle,
-        app.pass_input.as_bytes(),
-        app.pm_pass_input.as_bytes(),
+        app.pass_input.as_bytes(),    // slot ALTER (passphrase lama)
+        app.pm_pass_input.as_bytes(), // slot decoy PM (passphrase baru)
     ) {
         Ok(v) => v,
         Err(_) => {
-            app.auth_error = Some("Gagal membuat vault v2.".into());
-            // Kembalikan bundle supaya bisa retry
-            // (sudah di-take — jika retry butuh re-unlock)
+            app.auth_error = Some("Gagal membuat vault v3.".into());
             return;
         }
     };
 
-    if let Err(_) = vault::write_vault_v2(&app.vault_path, &v2) {
+    if let Err(_) = vault::write_vault_v3(&app.vault_path, &v3) {
         app.auth_error = Some("Gagal menulis vault ke disk.".into());
         return;
     }
@@ -308,6 +313,7 @@ pub(super) fn do_migrate(app: &mut App) {
     // Setup ALTER mode
     app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
     app.keys = Some(build_self_keys(&bundle, None));
+    app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
     refresh_invite(app);
     load_contacts_into(app);
     // SEC-13: inject auth keys + launch onion service dengan kunci kontak.

@@ -5,11 +5,15 @@
 ///   [4 bytes LE u32: json_len] [json_data] [CSPRNG padding]
 ///
 /// Maksimum JSON: 3896 bytes (~40–50 entri rata-rata).
+// RngCore/OsRng/Error hanya dipakai `to_plaintext` (v2 legacy, `#[cfg(test)]`).
+#[cfg(test)]
 use rand::RngCore;
+#[cfg(test)]
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
+#[cfg(test)]
 use crate::error::Error;
 
 /// Ukuran plaintext slot A vault v2 — selalu 3900 bytes.
@@ -64,6 +68,10 @@ impl PmStore {
     ///   [4B LE u32: json_len]
     ///   [json_data: json_len bytes]
     ///   [CSPRNG padding: sisa bytes sampai 3900]
+    ///
+    /// v2 legacy: dipakai `create_v2`/`update_pm` (kini `#[cfg(test)]`). Runtime
+    /// v3 memakai serialisasi slot sendiri. `from_plaintext` tetap runtime (open_v2).
+    #[cfg(test)]
     pub fn to_plaintext(&self) -> Result<Vec<u8>, Error> {
         let json = serde_json::to_vec(self).map_err(|_| Error::PmFull)?;
         if json.len() > PM_DATA_MAX {

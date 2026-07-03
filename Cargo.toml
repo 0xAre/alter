@@ -87,15 +87,17 @@ tor-llcrypto = "0.43.0"    # curve25519::StaticSecret, curve25519::PublicKey
 # fix: HasKind/ErrorKind untuk deteksi LocalResourceAlreadyInUse saat restart onion service
 tor-error = "0.43.0"
 
-# FT-01: render gambar di terminal (Kitty/Sixel/half-block auto-detect)
-# print-file: aktifkan viuer::print_from_file (baca dari path, bukan DynamicImage)
-viuer = { version = "0.9", features = ["print-file"] }
+# FT-01: render gambar di terminal (Kitty/Sixel/half-block auto-detect).
+# LEAK-1: pakai viuer::print(&DynamicImage) — render dari memori, TANPA file temp.
+viuer = "0.9"
+
+# LEAK-1: decode gambar dari memori (image::load_from_memory). Versi harus 0.25
+# (sama dengan yang dipakai viuer) agar tipe DynamicImage kompatibel. Fitur
+# dibatasi ke format umum yang mungkin dikirim peer — hemat surface & waktu build.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 # FT-01: deteksi MIME type dari magic bytes (bukan ekstensi file)
 infer = "0.16"
-
-# FT-01: tempfile untuk render_image_inline (viuer butuh path, bukan slice)
-tempfile = "3"
 
 # FT-01: SHA-256 untuk integritas end-to-end (sha2 sudah transitive, tapi deklarasi eksplisit)
 sha2 = "0.10"

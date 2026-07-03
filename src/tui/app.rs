@@ -113,12 +113,13 @@ pub struct App {
     /// Entri PM yang sedang aktif di memori (di-zeroize saat panic wipe).
     pub pm_entries: Vec<PmEntry>,
     pub pm_selected: usize,
-    /// key_a (kunci slot A) — None jika EmptyPm (mode read-only).
-    pub pm_key: Option<zeroize::Zeroizing<[u8; 32]>>,
-    /// Bytes vault v2 saat ini (untuk update slot A tanpa re-seal slot B).
-    pub pm_vault_bytes: Option<Box<[u8; vault::VAULT_V2_SIZE]>>,
-    /// True jika passphrase tidak dikenal — PM kosong tidak bisa di-edit.
-    pub pm_is_readonly: bool,
+    /// v3: master key (Argon2 output) untuk slot PM aktif — dipakai derive kunci
+    /// slot saat menyimpan. Zeroize saat drop.
+    pub pm_master: Option<zeroize::Zeroizing<[u8; 32]>>,
+    /// v3: indeks slot PM aktif tempat entri disimpan/diperbarui.
+    pub pm_slot: Option<usize>,
+    /// Bytes vault v3 saat ini (untuk update slot PM tanpa menyentuh slot lain).
+    pub pm_vault_bytes: Option<Box<[u8; vault::VAULT_V3_SIZE]>>,
     /// Tick saat password di-reveal untuk auto-hide 5 detik (50 tick).
     pub pm_reveal_tick: Option<u64>,
     /// Entri yang menunggu konfirmasi hapus.
@@ -146,7 +147,7 @@ pub struct App {
     /// Buffer input code baru di modal.
     pub pm_codes_input: String,
 
-    // ─── M6: Migrasi vault v1 → v2 ───────────────────────────────────────
+    // ─── Migrasi vault lama (v1/v2) → v3 ─────────────────────────────────
     /// Bundle sementara selama migrasi (dibuang setelah migrasi selesai).
     pub migration_bundle: Option<KeyBundle>,
     /// Fase migrasi: 0=masukkan PM pass, 1=konfirmasi PM pass.
@@ -173,6 +174,13 @@ pub struct App {
     /// Teks kutipan yang sedang dibalas; None jika tidak dalam mode reply.
     /// Format di wire: `↩ "quote…"\nactual_reply`
     pub replying_to: Option<String>,
+
+    // ─── LEAK-2: Clipboard higienis ───────────────────────────────────────
+    /// Tick saat clipboard harus di-auto-clear (None = tak ada yang perlu).
+    pub clipboard_clear_at: Option<u64>,
+    /// Salinan rahasia yang kita taruh di clipboard — untuk verifikasi sebelum
+    /// clear agar tidak menimpa copy lain milik user. Zeroize saat drop.
+    pub clipboard_owned: Option<zeroize::Zeroizing<String>>,
 }
 
 impl App {
@@ -225,9 +233,9 @@ impl App {
             should_panic_wipe: false,
             pm_entries: Vec::new(),
             pm_selected: 0,
-            pm_key: None,
+            pm_master: None,
+            pm_slot: None,
             pm_vault_bytes: None,
-            pm_is_readonly: false,
             pm_reveal_tick: None,
             pm_pending_delete: None,
             pm_search: String::new(),
@@ -251,11 +259,28 @@ impl App {
             pending_image_render: None,
             chat_scroll: 0,
             replying_to: None,
+            clipboard_clear_at: None,
+            clipboard_owned: None,
         }
     }
 
     pub fn tor_active(&self) -> bool {
         self.tor.is_some()
+    }
+
+    /// MEM-1/SEC-04: kunci halaman memori berisi secret ke RAM SETELAH secret
+    /// berada di lokasi finalnya di `App`. mlock harus menempel pada alamat tempat
+    /// secret benar-benar hidup — memanggilnya pada variabel lokal `build_self_keys`
+    /// hanya mengunci alamat stack sementara yang basi setelah struct di-move.
+    /// Idempoten; aman dipanggil berulang.
+    pub(super) fn lock_secrets(&mut self) {
+        if let Some(k) = self.keys.as_mut() {
+            platform::try_mlock(k.noise_sk.as_mut_ptr(), 32);
+            platform::try_mlock(k.tor_client_auth_secret.as_mut_ptr(), 32);
+        }
+        if let Some(m) = self.pm_master.as_mut() {
+            platform::try_mlock(m.as_mut_ptr(), 32);
+        }
     }
 
     pub(crate) fn set_notif_error(&mut self, text: impl Into<String>) {
@@ -283,7 +308,10 @@ pub fn build_self_keys(bundle: &KeyBundle, onion: Option<&str>) -> SelfKeys {
     let cap_pub = contacts::derive_tor_client_auth_pub(bundle);
     let cap_secret = contacts::derive_tor_client_auth_secret_seed(bundle);
     let invite = contacts::encode_invite(&ed_pub, &noise_pub, &cap_pub, onion);
-    let mut sk = SelfKeys {
+    // MEM-1: JANGAN mlock di sini — `sk` di-return by value lalu di-move ke
+    // `App`, jadi alamat stack ini akan basi. mlock dilakukan lewat
+    // `App::lock_secrets()` SETELAH secret berada di lokasi finalnya.
+    SelfKeys {
         fingerprint: contacts::fingerprint(&ed_pub),
         noise_sk,
         noise_pub,
@@ -291,11 +319,7 @@ pub fn build_self_keys(bundle: &KeyBundle, onion: Option<&str>) -> SelfKeys {
         invite,
         tor_client_auth_pub: cap_pub,
         tor_client_auth_secret: cap_secret,
-    };
-    // SEC-04: kunci secret ke RAM agar tidak di-swap ke disk.
-    platform::try_mlock(sk.noise_sk.as_mut_ptr(), 32);
-    platform::try_mlock(sk.tor_client_auth_secret.as_mut_ptr(), 32);
-    sk
+    }
 }
 
 /// Bangun ulang invite code menyertakan onion address dan client_auth_pub bila siap.

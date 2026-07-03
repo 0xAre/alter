@@ -1,4 +1,4 @@
-//! Rendering: Migrate screen (vault v1 → v2).
+//! Rendering: Migrate screen (vault lama v1/v2 → v3 multi-slot).
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -17,17 +17,21 @@ pub(super) fn render_migrate(f: &mut Frame, app: &App) {
     let phase = app.migration_phase;
     let mut lines: Vec<Line> = vec![
         Line::from(Span::styled(
-            " Migrasi Vault v1 → v2 ",
+            " Migrasi Vault → v3 (multi-slot) ",
             Style::default().fg(WARNING).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Vault lama terdeteksi. ALTER perlu upgrade ke format v2",
+            "Vault lama terdeteksi. Upgrade ke format v3 yang setiap",
             Style::default().fg(TEXT),
         )),
         Line::from(Span::styled(
-            "yang mendukung dual-slot (ALTER + Password Manager).",
+            "passphrase-nya membuka PM fungsional (tanpa jejak decoy).",
             Style::default().fg(TEXT),
+        )),
+        Line::from(Span::styled(
+            "Identitas ALTER dipertahankan; isi PM decoy lama di-reset.",
+            Style::default().fg(DIM),
         )),
         Line::from(""),
     ];

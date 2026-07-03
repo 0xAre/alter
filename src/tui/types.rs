@@ -4,7 +4,7 @@ use crate::identity::vault;
 use crate::identity::pm::PmEntry;
 use crate::identity::keypair::KeyBundle;
 
-/// Fase pembuatan vault v2 baru (4-langkah karena butuh 2 passphrase).
+/// Fase pembuatan vault v3 baru (4-langkah: passphrase ALTER + decoy PM).
 #[derive(PartialEq, Eq)]
 pub(crate) enum CreatePhase {
     AlterPass,    // Langkah 1: masukkan passphrase ALTER
@@ -23,11 +23,11 @@ pub(crate) enum Screen {
     Init,
     Onboard,
     Main,
-    /// M6: mode Password Manager (passphrase A cocok atau EmptyPm)
+    /// M6/v3: mode Password Manager (setiap passphrase membuka PM fungsional)
     PmMain,
     /// M6: form tambah entri PM baru
     PmAdd,
-    /// M6: vault v1 terdeteksi → tampilkan prompt migrasi ke v2
+    /// vault lama (v1/v2) terdeteksi → prompt migrasi ke v3 multi-slot
     Migrate,
 }
 
@@ -117,8 +117,15 @@ impl Notification {
 /// Hasil komputasi KDF+dekripsi dari background thread — semua tipe ini Send.
 pub(crate) enum UnlockComputed {
     AlterMode(KeyBundle),
-    PmMode { pm_entries: Vec<PmEntry>, pm_key: [u8; 32], vault: Box<[u8; vault::VAULT_V2_SIZE]> },
-    EmptyPm(Box<[u8; vault::VAULT_V2_SIZE]>),
+    /// Vault v3 multi-slot: PM (dikenal maupun tak-dikenal) yang persisten di
+    /// `slot`. `master` = Argon2 output untuk derive kunci slot saat menyimpan.
+    /// Tidak ada varian EmptyPm lagi — setiap passphrase membuka PM fungsional.
+    PmMode {
+        pm_entries: Vec<PmEntry>,
+        master: [u8; 32],
+        slot: usize,
+        vault: Box<[u8; vault::VAULT_V3_SIZE]>,
+    },
     NeedsMigration(KeyBundle),
     Err(String),
 }

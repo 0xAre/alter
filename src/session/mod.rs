@@ -32,6 +32,11 @@ pub enum SessionCmd {
 const TYPE_TEXT: u8 = 0x00; // chat plaintext
 const TYPE_CAP:  u8 = 0x05; // capability negotiation
 
+/// Batas waktu penyelesaian handshake Noise. Mencegah slowloris: peer yang
+/// membuka koneksi lalu diam (tidak pernah mengirim message handshake) tidak
+/// boleh menahan task + buffer selamanya (DoS-3). Cukup longgar untuk latensi Tor.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
+
 const CAP_JSON: &str = r#"{"version":2,"features":["file_transfer"]}"#;
 
 /// State room yang dilaporkan ke UI.
@@ -102,8 +107,10 @@ where
             let n = hs.write_message(&[], &mut scratch)?;
             write_frame(&mut wr, &scratch[..n]).await?;
 
-            // <- e, ee, se
-            let n = read_frame(&mut rd, &mut buf).await?;
+            // <- e, ee, se (dibungkus timeout — cegah slowloris, DoS-3)
+            let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut rd, &mut buf))
+                .await
+                .map_err(|_| Error::ConnectionClosed)??;
             if n == 0 {
                 return Err(Error::ConnectionClosed);
             }
@@ -114,8 +121,10 @@ where
         Role::Responder => {
             let mut hs = HandshakeSession::new_responder(&local_noise_sk)?;
 
-            // <- e, es, s, ss
-            let n = read_frame(&mut rd, &mut buf).await?;
+            // <- e, es, s, ss (dibungkus timeout — cegah slowloris, DoS-3)
+            let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut rd, &mut buf))
+                .await
+                .map_err(|_| Error::ConnectionClosed)??;
             if n == 0 {
                 return Err(Error::ConnectionClosed);
             }
@@ -256,14 +265,22 @@ where
                                     }
                                     file_transfer::TYPE_FH => {
                                         if let Ok(header) = serde_json::from_slice::<file_transfer::FileHeader>(&data[1..]) {
-                                            let secs = 30u64.saturating_add(header.total_bytes.div_ceil(10_240));
-                                            ft_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(secs));
-                                            let _ = events.send(SessionEvent::FileProgress {
-                                                name: header.name.clone(),
-                                                received: 0,
-                                                total: header.total_bytes,
-                                            });
-                                            ft_rx = Some(file_transfer::FileTransferState::new(header));
+                                            // Validasi header peer TIDAK terpercaya sebelum alokasi (DoS-1/DoS-2).
+                                            if let Err(e) = header.validate() {
+                                                let _ = events.send(SessionEvent::FileError(e));
+                                            } else {
+                                                // Clamp deadline agar total_bytes besar tak menonaktifkan timeout (DoS-3).
+                                                let secs = 30u64
+                                                    .saturating_add(header.total_bytes.div_ceil(10_240))
+                                                    .min(file_transfer::MAX_FT_DEADLINE_SECS);
+                                                ft_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(secs));
+                                                let _ = events.send(SessionEvent::FileProgress {
+                                                    name: header.name.clone(),
+                                                    received: 0,
+                                                    total: header.total_bytes,
+                                                });
+                                                ft_rx = Some(file_transfer::FileTransferState::new(header));
+                                            }
                                         }
                                     }
                                     file_transfer::TYPE_CHUNK => {

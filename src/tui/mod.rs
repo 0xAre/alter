@@ -6,6 +6,7 @@
 pub(crate) mod app;
 pub(crate) mod auth;
 pub(crate) mod chat;
+mod clipboard;
 pub(crate) mod contact;
 pub(crate) mod pm;
 pub(crate) mod types;
@@ -79,7 +80,7 @@ pub async fn run(
     let result = loop {
         // FT-01: image preview via viuer — render di luar alternate screen.
         // Dipanggil sebelum draw() agar tidak terjadi race dengan ratatui buffer.
-        if let Some(image_data) = app.pending_image_render.take() {
+        if let Some(mut image_data) = app.pending_image_render.take() {
             let width = crossterm::terminal::size().map(|s| s.0).unwrap_or(80);
             let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
             {
@@ -88,6 +89,7 @@ pub async fn run(
                 let _ = std::io::stdout().flush();
             }
             ui::image::render_image_inline(&image_data, width);
+            image_data.zeroize(); // ZERO-5: wipe plaintext gambar setelah dirender
             {
                 use std::io::Write as _;
                 print!("\r\n\r\n  Tekan sembarang tombol untuk kembali ke ALTER...\r\n");
@@ -201,6 +203,9 @@ pub async fn run(
                     }
                 }
 
+                // LEAK-2: auto-clear clipboard rahasia setelah timeout.
+                clipboard::tick_autoclear(&mut app);
+
                 if app.screen == Screen::Init {
                     let elapsed = app.tick_count.saturating_sub(app.init_start_tick);
                     app.init_step = match elapsed {
@@ -258,6 +263,8 @@ pub async fn run(
         if let Some(h) = app.conn_task.take() {
             h.abort();
         }
+        // LEAK-2: bersihkan clipboard tanpa syarat saat panic.
+        clipboard::clear_owned(&mut app, true);
         app.tor = None;
         app.tor_client = None;
         app.keys = None;
@@ -276,7 +283,8 @@ pub async fn run(
             entry.service.zeroize();
         }
         app.pm_entries.clear();
-        app.pm_key = None;
+        app.pm_master = None;
+        app.pm_slot = None;
         app.pm_vault_bytes = None;
         app.pm_add_password.zeroize();
         app.pm_add_service.clear();

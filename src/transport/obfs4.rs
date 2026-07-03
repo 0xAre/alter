@@ -28,17 +28,15 @@ impl Obfs4Status {
     }
 
     /// Label singkat untuk badge TUI.
-    /// Membaca nama binary dari path untuk membedakan lyrebird vs obfs4proxy.
+    ///
+    /// NET-2 (PENTING): pluggable transport hanya TERDETEKSI di sistem — ALTER
+    /// BELUM merutekan traffic Tor melaluinya (integrasi PT ke arti = pekerjaan
+    /// v2). Karena itu badge WAJIB menyatakan "nonaktif": menampilkan
+    /// "lyrebird"/"obfs4" seolah aktif akan memberi rasa aman palsu bahwa koneksi
+    /// tersamarkan dari DPI, padahal Tor masih polos dan dapat dideteksi.
     pub fn badge_label(&self) -> &'static str {
         match self {
-            Obfs4Status::Available(path) => {
-                let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if name.starts_with("lyrebird") {
-                    " lyrebird "
-                } else {
-                    " obfs4 "
-                }
-            }
+            Obfs4Status::Available(_) => " ⚠ PT nonaktif ",
             Obfs4Status::NotFound => "",
         }
     }
@@ -89,7 +87,8 @@ mod tests {
     fn detect_returns_a_status() {
         let status = detect();
         let label = status.badge_label();
-        assert!(label == " lyrebird " || label == " obfs4 " || label == "");
+        // NET-2: badge harus jujur — "nonaktif" bila terdeteksi, atau kosong.
+        assert!(label == " ⚠ PT nonaktif " || label.is_empty());
     }
 
     #[test]
@@ -98,16 +97,14 @@ mod tests {
     }
 
     #[test]
-    fn available_lyrebird_badge() {
+    fn available_badge_says_inactive() {
+        // NET-2: PT terdeteksi tapi belum dipakai → badge menyatakan nonaktif,
+        // apa pun binernya (lyrebird/obfs4proxy) — tidak boleh terlihat "aktif".
         let s = Obfs4Status::Available(PathBuf::from("/usr/bin/lyrebird"));
-        assert_eq!(s.badge_label(), " lyrebird ");
+        assert_eq!(s.badge_label(), " ⚠ PT nonaktif ");
         assert!(s.is_available());
-    }
-
-    #[test]
-    fn available_obfs4proxy_badge() {
-        let s = Obfs4Status::Available(PathBuf::from("/usr/bin/obfs4proxy"));
-        assert_eq!(s.badge_label(), " obfs4 ");
-        assert!(s.is_available());
+        let s2 = Obfs4Status::Available(PathBuf::from("/usr/bin/obfs4proxy"));
+        assert_eq!(s2.badge_label(), " ⚠ PT nonaktif ");
+        assert!(s2.is_available());
     }
 }

@@ -37,15 +37,13 @@ pub(super) fn render_pm_main(f: &mut Frame, app: &App) {
     } else {
         format!(" {}/{} entri ", shown, total)
     };
-    let readonly_badge = if app.pm_is_readonly {
-        Span::styled(" READ-ONLY ", Style::default().fg(WARNING).add_modifier(Modifier::BOLD))
-    } else {
-        Span::styled(" ● aktif ", Style::default().fg(SUCCESS))
-    };
+    // PD-1: badge SELALU sama ("● aktif") — tidak boleh membedakan PM asli dari
+    // PM yang dibuka passphrase tak-dikenal (di v3 keduanya fungsional & persisten).
+    let status_badge = Span::styled(" ● aktif ", Style::default().fg(SUCCESS));
     let header = Paragraph::new(Line::from(vec![
         Span::styled("  Password Manager", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
         Span::styled(count_label, Style::default().fg(DIM)),
-        readonly_badge,
+        status_badge,
     ])).block(Block::default().borders(Borders::BOTTOM).border_style(Style::default().fg(DIM)));
     f.render_widget(header, outer[0]);
 
@@ -165,7 +163,7 @@ pub(super) fn render_pm_main(f: &mut Frame, app: &App) {
             Line::from(Span::styled("  Tidak ada entri.", Style::default().fg(DIM))),
             Line::from(""),
             Line::from(Span::styled(
-                if app.pm_is_readonly { "  Mode read-only." } else { "  Tekan [n] untuk tambah." },
+                "  Tekan [n] untuk tambah.",
                 Style::default().fg(DIM),
             )),
         ]
@@ -266,28 +264,16 @@ pub(super) fn render_pm_main(f: &mut Frame, app: &App) {
             Style::default().fg(color),
         )));
     } else {
-        let hints: Vec<Span> = if app.pm_is_readonly {
-            vec![
-                d(" "), k("[↑↓]"), d(" pilih  "),
-                k("[Enter]"), d(" reveal  "),
-                k("[c]"), d(" copy pass  "),
-                k("[u]"), d(" copy user  "),
-                k("[k]"), d(" backup codes  "),
-                k("[/]"), d(" cari  "),
-                k("[q]"), d(" keluar"),
-            ]
-        } else {
-            vec![
-                d(" "), k("[↑↓]"), d(" pilih  "),
-                k("[n]"), d(" tambah  "),
-                k("[d]"), d(" hapus  "),
-                k("[Enter]"), d(" reveal  "),
-                k("[c]"), d(" copy pass  "),
-                k("[k]"), d(" backup codes  "),
-                k("[/]"), d(" cari  "),
-                k("[q]"), d(" keluar"),
-            ]
-        };
+        let hints: Vec<Span> = vec![
+            d(" "), k("[↑↓]"), d(" pilih  "),
+            k("[n]"), d(" tambah  "),
+            k("[d]"), d(" hapus  "),
+            k("[Enter]"), d(" reveal  "),
+            k("[c]"), d(" copy pass  "),
+            k("[k]"), d(" backup codes  "),
+            k("[/]"), d(" cari  "),
+            k("[q]"), d(" keluar"),
+        ];
         render_footer(f, area, Line::from(hints));
     }
 }
@@ -369,10 +355,6 @@ fn render_pm_codes_modal(f: &mut Frame, app: &App, area: Rect) {
     let hint = if app.pm_codes_add_mode {
         Line::from(vec![
             d(" "), k("[Enter]"), d(" tambah  "), k("[Esc]"), d(" batal"),
-        ])
-    } else if app.pm_is_readonly {
-        Line::from(vec![
-            d(" "), k("[↑↓]"), d(" pilih  "), k("[y]"), d(" copy  "), k("[Esc]"), d(" tutup"),
         ])
     } else {
         Line::from(vec![
