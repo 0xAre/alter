@@ -20,14 +20,22 @@ pub fn set_process_name(name: &str) {
 
 /// Kunci halaman memori ke RAM (mencegah swap ke disk).
 ///
-/// SEC-04: dipanggil setelah secret diletakkan di heap (mis. `noise_sk`,
-/// `tor_client_auth_secret`). Kegagalan ditangani secara diam-diam — lebih
-/// baik berjalan tanpa mlock daripada crash.
+/// SEC-04: dipanggil setelah secret berada di lokasi finalnya. MEM-2: kini
+/// mengembalikan `true` bila berhasil, `false` bila gagal (mis. RLIMIT_MEMLOCK
+/// terlampaui / tanpa privilege) — pemanggil dapat memberi tahu user bahwa
+/// jaminan anti-swap berkurang, alih-alih rasa aman palsu.
 ///
-/// Pada Linux, juga memanggil `madvise(MADV_DONTDUMP)` agar halaman tidak
-/// termasuk dalam core dump.
-pub fn try_mlock(ptr: *mut u8, len: usize) {
-    mlock_impl(ptr, len);
+/// Pada Linux juga memanggil `madvise(MADV_DONTDUMP)` agar halaman tak masuk core dump.
+#[must_use]
+pub fn try_mlock(ptr: *mut u8, len: usize) -> bool {
+    mlock_impl(ptr, len)
+}
+
+/// MEM-2: nonaktifkan core dump proses agar secret di RAM tidak tertulis ke core
+/// file saat crash. Unix: `setrlimit(RLIMIT_CORE, 0)`. No-op di Windows (crash
+/// dump WER dikontrol kebijakan sistem, di luar jangkauan proses).
+pub fn disable_core_dumps() {
+    disable_core_dumps_impl();
 }
 
 // ─── Linux ────────────────────────────────────────────────────────────────────
@@ -50,12 +58,24 @@ fn set_impl(name: &str) {
 }
 
 #[cfg(target_os = "linux")]
-fn mlock_impl(ptr: *mut u8, len: usize) {
+fn mlock_impl(ptr: *mut u8, len: usize) -> bool {
     unsafe {
-        let _ = libc::mlock(ptr as *const _, len);
+        let ok = libc::mlock(ptr as *const _, len) == 0;
         let _ = libc::madvise(ptr as *mut _, len, libc::MADV_DONTDUMP);
+        ok
     }
 }
+
+#[cfg(unix)]
+fn disable_core_dumps_impl() {
+    unsafe {
+        let rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let _ = libc::setrlimit(libc::RLIMIT_CORE, &rl);
+    }
+}
+
+#[cfg(not(unix))]
+fn disable_core_dumps_impl() {}
 
 // ─── macOS ───────────────────────────────────────────────────────────────────
 
@@ -71,10 +91,8 @@ fn set_impl(name: &str) {
 }
 
 #[cfg(target_os = "macos")]
-fn mlock_impl(ptr: *mut u8, len: usize) {
-    unsafe {
-        let _ = libc::mlock(ptr as *const _, len);
-    }
+fn mlock_impl(ptr: *mut u8, len: usize) -> bool {
+    unsafe { libc::mlock(ptr as *const _, len) == 0 }
 }
 
 // ─── Windows ─────────────────────────────────────────────────────────────────
@@ -90,9 +108,10 @@ fn set_impl(name: &str) {
 }
 
 #[cfg(windows)]
-fn mlock_impl(ptr: *mut u8, len: usize) {
-    // VirtualLock butuh SE_LOCK_MEMORY_NAME privilege; gagal secara diam-diam.
-    unsafe { let _ = VirtualLock(ptr as *mut _, len); }
+fn mlock_impl(ptr: *mut u8, len: usize) -> bool {
+    // VirtualLock mengunci ke working set; bisa gagal bila kuota working set
+    // tak cukup. Kembalikan status agar user tahu bila anti-swap tidak aktif.
+    unsafe { VirtualLock(ptr as *mut _, len) != 0 }
 }
 
 #[cfg(windows)]
@@ -107,4 +126,4 @@ extern "system" {
 fn set_impl(_name: &str) {}
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn mlock_impl(_ptr: *mut u8, _len: usize) {}
+fn mlock_impl(_ptr: *mut u8, _len: usize) -> bool { false }

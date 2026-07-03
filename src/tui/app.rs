@@ -108,6 +108,9 @@ pub struct App {
     pub obfs4_status: Obfs4Status,
     pub panic_armed_tick: Option<u64>,
     pub should_panic_wipe: bool,
+    /// MEM-2: true bila mlock gagal → secret bisa ter-swap ke disk. Ditampilkan
+    /// sebagai badge peringatan agar tidak ada rasa aman palsu.
+    pub mlock_failed: bool,
 
     // ─── M6: Password Manager state ──────────────────────────────────────
     /// Entri PM yang sedang aktif di memori (di-zeroize saat panic wipe).
@@ -207,10 +210,12 @@ impl App {
             tick_count: 0,
             init_step: 0,
             init_start_tick: 0,
-            pass_input: String::new(),
-            pass_confirm: String::new(),
-            pm_pass_input: String::new(),
-            pm_pass_confirm: String::new(),
+            // ZERO-1: kapasitas tetap agar push per-karakter tidak me-realokasi
+            // (realokasi meninggalkan salinan passphrase parsial di heap lama).
+            pass_input: String::with_capacity(128),
+            pass_confirm: String::with_capacity(128),
+            pm_pass_input: String::with_capacity(128),
+            pm_pass_confirm: String::with_capacity(128),
             create_phase: CreatePhase::AlterPass,
             auth_error: None,
             contacts,
@@ -231,6 +236,7 @@ impl App {
             obfs4_status: crate::transport::obfs4::detect(),
             panic_armed_tick: None,
             should_panic_wipe: false,
+            mlock_failed: false,
             pm_entries: Vec::new(),
             pm_selected: 0,
             pm_master: None,
@@ -274,12 +280,16 @@ impl App {
     /// hanya mengunci alamat stack sementara yang basi setelah struct di-move.
     /// Idempoten; aman dipanggil berulang.
     pub(super) fn lock_secrets(&mut self) {
+        let mut ok = true;
         if let Some(k) = self.keys.as_mut() {
-            platform::try_mlock(k.noise_sk.as_mut_ptr(), 32);
-            platform::try_mlock(k.tor_client_auth_secret.as_mut_ptr(), 32);
+            ok &= platform::try_mlock(k.noise_sk.as_mut_ptr(), 32);
+            ok &= platform::try_mlock(k.tor_client_auth_secret.as_mut_ptr(), 32);
         }
         if let Some(m) = self.pm_master.as_mut() {
-            platform::try_mlock(m.as_mut_ptr(), 32);
+            ok &= platform::try_mlock(m.as_mut_ptr(), 32);
+        }
+        if !ok {
+            self.mlock_failed = true; // MEM-2: surface ke badge peringatan
         }
     }
 

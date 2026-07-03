@@ -111,7 +111,7 @@ pub(super) fn apply_unlock_result(app: &mut App, computed: UnlockComputed) {
         UnlockComputed::PmMode { pm_entries, master, slot, vault } => {
             app.pass_input.zeroize();
             app.pm_entries = pm_entries;
-            app.pm_master = Some(zeroize::Zeroizing::new(master));
+            app.pm_master = Some(master); // sudah Zeroizing (ZERO-2)
             app.pm_slot = Some(slot);
             app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
             app.pm_vault_bytes = Some(vault);

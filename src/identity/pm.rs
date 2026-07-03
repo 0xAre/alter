@@ -11,7 +11,7 @@ use rand::RngCore;
 #[cfg(test)]
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[cfg(test)]
 use crate::error::Error;
@@ -29,7 +29,7 @@ pub const PM_CODES_MAX: usize = 10;
 /// Satu backup / recovery code.
 ///
 /// "c" = code, "u" = used flag. Field pendek untuk hemat vault space.
-#[derive(Debug, Clone, Serialize, Deserialize, Zeroize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct BackupCode {
     #[serde(rename = "c")]
     pub code: String,
@@ -41,7 +41,7 @@ pub struct BackupCode {
 ///
 /// Nama field pendek di JSON (serde rename) untuk menghemat ruang di vault:
 /// "s" = service, "u" = username, "p" = password, "k" = backup codes.
-#[derive(Debug, Clone, Serialize, Deserialize, Zeroize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct PmEntry {
     pub id: u64,
     #[serde(rename = "s")]
@@ -56,7 +56,7 @@ pub struct PmEntry {
 }
 
 /// Koleksi semua PM entries — disimpan di slot A vault v2.
-#[derive(Debug, Default, Serialize, Deserialize, Zeroize)]
+#[derive(Debug, Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct PmStore {
     pub entries: Vec<PmEntry>,
 }

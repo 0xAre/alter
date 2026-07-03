@@ -267,29 +267,46 @@ pub async fn run(
         clipboard::clear_owned(&mut app, true);
         app.tor = None;
         app.tor_client = None;
-        app.keys = None;
+        app.keys = None; // SelfKeys: ZeroizeOnDrop
+        // Passphrase buffers
         app.pass_input.zeroize();
         app.pass_confirm.zeroize();
         app.pm_pass_input.zeroize();
         app.pm_pass_confirm.zeroize();
-        app.messages.clear();
-        app.input.clear();
-        app.add_buffer.clear();
-        app.rename_buffer.clear();
-        // M6: wipe PM data sensitif
-        for entry in &mut app.pm_entries {
-            entry.password.zeroize();
-            entry.username.zeroize();
-            entry.service.zeroize();
+        // PW-1: plaintext chat + input yang sebelumnya hanya .clear() (isi heap
+        // tertinggal). Zeroize dulu baru clear.
+        for line in &mut app.messages {
+            line.text.zeroize();
         }
-        app.pm_entries.clear();
-        app.pm_master = None;
+        app.messages.clear();
+        app.input.zeroize();
+        app.add_buffer.zeroize();
+        app.rename_buffer.zeroize();
+        app.replying_to.zeroize();
+        app.send_file_buffer.zeroize();
+        // PW-1: byte file/gambar plaintext yang sebelumnya TIDAK disentuh.
+        match std::mem::replace(&mut app.file_transfer, FileTransferUiState::None) {
+            FileTransferUiState::Prompting(_, mut d) => d.zeroize(),
+            FileTransferUiState::Received { mut data, .. } => data.zeroize(),
+            _ => {}
+        }
+        if let Some(mut img) = app.pending_image_render.take() {
+            img.zeroize();
+        }
+        // PM data — PmEntry ZeroizeOnDrop: .zeroize() menghapus semua field
+        // termasuk backup codes (PW-3).
+        app.pm_entries.zeroize();
+        app.pm_master = None; // Zeroizing: ter-wipe saat drop
         app.pm_slot = None;
         app.pm_vault_bytes = None;
+        // PM form buffers (termasuk backup codes yang sedang diketik)
         app.pm_add_password.zeroize();
-        app.pm_add_service.clear();
-        app.pm_add_username.clear();
-        app.migration_bundle = None;
+        app.pm_add_service.zeroize();
+        app.pm_add_username.zeroize();
+        app.pm_add_code_input.zeroize();
+        app.pm_add_codes.zeroize();
+        app.pm_codes_input.zeroize();
+        app.migration_bundle = None; // KeyBundle: ZeroizeOnDrop
     }
 
     disable_raw_mode()?;

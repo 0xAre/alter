@@ -228,7 +228,8 @@ fn read_passphrase(prompt: &str) -> Result<Zeroizing<String>, Error> {
     io::stdout().flush().ok();
 
     enable_raw_mode()?;
-    let mut pass = Zeroizing::new(String::new());
+    // ZERO-1: kapasitas tetap → push tak me-realokasi (hindari fragmen di heap).
+    let mut pass = Zeroizing::new(String::with_capacity(128));
     loop {
         match event::read() {
             Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
@@ -451,6 +452,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // MEM-2: nonaktifkan core dump (Unix) agar secret di RAM tak masuk core file.
+    platform::disable_core_dumps();
 
     // SEC-09: set nama proses sebelum runtime dibuat (single-thread, aman).
     if let Some(ref name) = args.process_name {

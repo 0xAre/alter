@@ -171,10 +171,21 @@ pub(super) fn render_header(f: &mut Frame, app: &App, area: Rect) {
         Span::raw("")
     };
 
+    // MEM-2: badge peringatan bila mlock gagal (secret bisa ter-swap ke disk).
+    let mlock_span = if app.mlock_failed {
+        Span::styled(
+            " ⚠ swap ",
+            Style::default().fg(Color::Black).bg(WARNING).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::raw("")
+    };
+
     let left = Line::from(vec![
         Span::raw(" "),
         transport_pill,
         obfs4_span,
+        mlock_span,
         Span::raw("   "),
         status_span,
     ]);

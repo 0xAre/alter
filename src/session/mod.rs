@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::handshake::HandshakeSession;
 use crate::error::Error;
@@ -170,18 +171,20 @@ where
         tokio::select! {
             maybe_cmd = outgoing.recv() => {
                 match maybe_cmd {
-                    Some(SessionCmd::Text(text)) => {
-                        let mut msg = Vec::with_capacity(1 + text.len());
+                    Some(SessionCmd::Text(mut text)) => {
+                        // ZERO-3: plaintext pesan di-zeroize setelah dienkripsi.
+                        let mut msg = Zeroizing::new(Vec::with_capacity(1 + text.len()));
                         msg.push(TYPE_TEXT);
                         msg.extend_from_slice(text.as_bytes());
-                        let padded = crate::crypto::padding::pad(&msg);
+                        let padded = Zeroizing::new(crate::crypto::padding::pad(&msg));
                         let mut ct = vec![0u8; padded.len() + 16];
                         let n = session.encrypt(&padded, &mut ct)?;
+                        text.zeroize();
                         if write_frame(&mut wr, &ct[..n]).await.is_err() {
                             break 'active;
                         }
                     }
-                    Some(SessionCmd::SendFile { header, data }) => {
+                    Some(SessionCmd::SendFile { header, mut data }) => {
                         let name = header.name.clone();
 
                         // FileHeader frame: 0x01 | JSON
@@ -192,37 +195,41 @@ where
                                 continue 'active;
                             }
                         };
-                        let mut fh_frame = Vec::with_capacity(1 + fh_json.len());
+                        // ZERO-3: nama/metadata & isi chunk plaintext di-zeroize.
+                        let mut fh_frame = Zeroizing::new(Vec::with_capacity(1 + fh_json.len()));
                         fh_frame.push(file_transfer::TYPE_FH);
                         fh_frame.extend_from_slice(&fh_json);
                         {
-                            let padded = crate::crypto::padding::pad(&fh_frame);
+                            let padded = Zeroizing::new(crate::crypto::padding::pad(&fh_frame));
                             let mut ct = vec![0u8; padded.len() + 16];
                             let n = session.encrypt(&padded, &mut ct)?;
                             if write_frame(&mut wr, &ct[..n]).await.is_err() {
+                                data.zeroize();
                                 break 'active;
                             }
                         }
 
                         // Chunk frames: 0x02 | [idx_u32_BE] | chunk_data
                         for (i, chunk) in data.chunks(file_transfer::CHUNK_SIZE).enumerate() {
-                            let mut cf = Vec::with_capacity(5 + chunk.len());
+                            let mut cf = Zeroizing::new(Vec::with_capacity(5 + chunk.len()));
                             cf.push(file_transfer::TYPE_CHUNK);
                             cf.extend_from_slice(&(i as u32).to_be_bytes());
                             cf.extend_from_slice(chunk);
-                            let padded = crate::crypto::padding::pad(&cf);
+                            let padded = Zeroizing::new(crate::crypto::padding::pad(&cf));
                             let mut ct = vec![0u8; padded.len() + 16];
                             let n = session.encrypt(&padded, &mut ct)?;
                             if write_frame(&mut wr, &ct[..n]).await.is_err() {
+                                data.zeroize();
                                 break 'active;
                             }
                         }
 
-                        // FileEnd frame: 0x03
+                        // FileEnd frame: 0x03 (marker, bukan rahasia)
                         let end = [file_transfer::TYPE_END];
                         let padded = crate::crypto::padding::pad(&end);
                         let mut ct = vec![0u8; padded.len() + 16];
                         let n = session.encrypt(&padded, &mut ct)?;
+                        data.zeroize(); // isi file plaintext dibersihkan setelah terkirim
                         if write_frame(&mut wr, &ct[..n]).await.is_err() {
                             break 'active;
                         }
@@ -241,7 +248,9 @@ where
                     let _ = events.send(SessionEvent::PeerLeft);
                     break 'active;
                 }
-                let mut pt = vec![0u8; n];
+                // ZERO-3: plaintext hasil dekripsi (semua pesan/chunk lewat sini)
+                // di-zeroize saat drop di akhir iterasi.
+                let mut pt = Zeroizing::new(vec![0u8; n]);
                 match session.decrypt(&buf[..n], &mut pt) {
                     Ok(m) => {
                         match crate::crypto::padding::unpad(&pt[..m]) {

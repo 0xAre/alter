@@ -122,7 +122,7 @@ pub(crate) enum UnlockComputed {
     /// Tidak ada varian EmptyPm lagi — setiap passphrase membuka PM fungsional.
     PmMode {
         pm_entries: Vec<PmEntry>,
-        master: [u8; 32],
+        master: zeroize::Zeroizing<[u8; 32]>,
         slot: usize,
         vault: Box<[u8; vault::VAULT_V3_SIZE]>,
     },

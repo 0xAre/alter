@@ -349,10 +349,11 @@ pub fn open_v2(vault: &[u8; VAULT_V2_SIZE], passphrase: &[u8]) -> VaultOpenResul
         let ct_a = &vault[V2_OFF_CT_A..V2_OFF_NONCE_B];
         let cipher_a = ChaCha20Poly1305::new(Key::from_slice(ka.as_ref()));
         if let Ok(plain) = cipher_a.decrypt(nonce_a, ct_a) {
-            let store = PmStore::from_plaintext(&plain);
+            let mut store = PmStore::from_plaintext(&plain);
             let pm_key: [u8; 32] = *ka;
+            // PmStore kini Drop (ZeroizeOnDrop) → ambil entries via mem::take.
             return VaultOpenResult::PmMode {
-                pm_entries: store.entries,
+                pm_entries: std::mem::take(&mut store.entries),
                 pm_key,
             };
         }
@@ -452,9 +453,8 @@ pub enum VaultOpenResultV3 {
     /// Passphrase membuka slot ALTER → chat.
     AlterMode(KeyBundle),
     /// Passphrase membuka PM (dikenal maupun tak-dikenal) yang persisten di `slot`.
-    /// `master` diperlukan untuk menyimpan kembali (derive key slot). Pemanggil
-    /// WAJIB menyimpannya dalam `Zeroizing`.
-    PmMode { pm_entries: Vec<PmEntry>, master: [u8; 32], slot: usize },
+    /// `master` (Zeroizing) diperlukan untuk menyimpan kembali (derive key slot).
+    PmMode { pm_entries: Vec<PmEntry>, master: Zeroizing<[u8; 32]>, slot: usize },
 }
 
 fn v3_slot_offset(slot: usize) -> usize {
@@ -546,7 +546,7 @@ fn v3_parse_slot(plain: &[u8]) -> V3SlotContent {
                 return V3SlotContent::Pm(Vec::new());
             }
             match serde_json::from_slice::<PmStore>(&plain[body..body + len]) {
-                Ok(store) => V3SlotContent::Pm(store.entries),
+                Ok(mut store) => V3SlotContent::Pm(std::mem::take(&mut store.entries)),
                 Err(_) => V3SlotContent::Pm(Vec::new()),
             }
         }
@@ -636,7 +636,7 @@ pub fn open_v3(vault: &[u8; VAULT_V3_SIZE], passphrase: &[u8]) -> VaultOpenResul
     let master = match v3_master(passphrase, salt) {
         Ok(m) => m,
         // Argon2 dgn param valid praktis tak pernah gagal; fallback aman.
-        Err(_) => return VaultOpenResultV3::PmMode { pm_entries: Vec::new(), master: [0u8; 32], slot: 1 },
+        Err(_) => return VaultOpenResultV3::PmMode { pm_entries: Vec::new(), master: Zeroizing::new([0u8; 32]), slot: 1 },
     };
 
     // Slot 0 → ALTER?
@@ -647,13 +647,16 @@ pub fn open_v3(vault: &[u8; VAULT_V3_SIZE], passphrase: &[u8]) -> VaultOpenResul
     }
 
     // Slot rute → PM (dikenal atau tak-dikenal → kosong tapi persisten).
+    // `master` (Zeroizing) di-MOVE ke hasil — tidak menyalin keluar (ZERO-2).
     let pos = v3_route_slot(&master);
-    if let Some(plain) = v3_open_slot(vault, pos, &master) {
-        if let V3SlotContent::Pm(entries) = v3_parse_slot(&plain) {
-            return VaultOpenResultV3::PmMode { pm_entries: entries, master: *master, slot: pos };
-        }
-    }
-    VaultOpenResultV3::PmMode { pm_entries: Vec::new(), master: *master, slot: pos }
+    let entries = match v3_open_slot(vault, pos, &master) {
+        Some(plain) => match v3_parse_slot(&plain) {
+            V3SlotContent::Pm(e) => e,
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    VaultOpenResultV3::PmMode { pm_entries: entries, master, slot: pos }
 }
 
 /// Tulis ulang isi PM ke `slot` (nonce baru). Slot lain tak berubah.
