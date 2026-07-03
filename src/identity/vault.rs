@@ -180,7 +180,8 @@ pub enum VaultVersion {
 
 /// Hasil membuka vault v2 — always returns something (never-fail).
 /// v2 legacy: hanya `AlterMode` dibaca runtime (migrasi); sisanya dipakai test.
-#[allow(dead_code)]
+// large_enum_variant: enum hasil berumur pendek; boxing KeyBundle tak sepadan.
+#[allow(dead_code, clippy::large_enum_variant)]
 pub enum VaultOpenResult {
     /// Passphrase B cocok → ALTER chat terbuka.
     AlterMode(KeyBundle),
@@ -449,6 +450,7 @@ const V3_KDF_SLOT: &[u8] = b"alter-vault-v3-slot";
 const V3_KDF_ROUTE: &[u8] = b"alter-vault-v3-route";
 
 /// Hasil membuka vault v3 — SELALU sesuatu (never-fail, tanpa oracle).
+#[allow(clippy::large_enum_variant)] // enum hasil berumur pendek
 pub enum VaultOpenResultV3 {
     /// Passphrase membuka slot ALTER → chat.
     AlterMode(KeyBundle),
@@ -524,6 +526,7 @@ fn v3_build_alter_plaintext(bundle: &KeyBundle) -> Zeroizing<Vec<u8>> {
     out
 }
 
+#[allow(clippy::large_enum_variant)] // internal, berumur pendek
 enum V3SlotContent {
     Pm(Vec<PmEntry>),
     Alter(KeyBundle),
@@ -884,8 +887,7 @@ mod tests {
     fn v2_timing_leak_documented() {
         // Test ini mendokumentasikan jaminan timing, bukan mengukurnya.
         // open_v2() selalu menjalankan 2× derive_key_v2() sebelum cek hasil.
-        // Lihat komentar di open_v2() untuk detail.
-        assert!(true);
+        // Lihat komentar di open_v2() untuk detail. (Tanpa assertion — dokumentasi.)
     }
 
     /// [6] Independence: key_a dan key_b tidak berkorelasi.

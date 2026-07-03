@@ -55,7 +55,7 @@ fn is_lan_dialable(ip: &IpAddr) -> bool {
 }
 
 /// IP LAN lokal yang layak diiklankan (hanya yang `is_lan_dialable`).
-fn local_lan_ips() -> Vec<IpAddr> {
+pub(crate) fn local_lan_ips() -> Vec<IpAddr> {
     if_addrs::get_if_addrs()
         .map(|ifaces| {
             ifaces

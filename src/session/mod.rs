@@ -81,7 +81,7 @@ pub enum SessionEvent {
 pub async fn run_session<S>(
     stream: S,
     role: Role,
-    local_noise_sk: [u8; 32],
+    mut local_noise_sk: [u8; 32],
     peer_noise_pk: Option<[u8; 32]>,
     mut outgoing: UnboundedReceiver<SessionCmd>,
     events: UnboundedSender<SessionEvent>,
@@ -146,6 +146,11 @@ where
             hs.into_transport()?
         }
     };
+
+    // PW-2 (best-effort): salinan noise secret milik task ini tak diperlukan lagi
+    // setelah handshake — zeroize. (snow menyimpan salinan internal di luar
+    // kendali kita; residual ini diakui.)
+    local_noise_sk.zeroize();
 
     let _ = events.send(SessionEvent::StateChanged(SessionState::Active));
 

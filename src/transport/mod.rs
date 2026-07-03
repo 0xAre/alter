@@ -40,6 +40,7 @@ pub enum LanMode {
     Off,
 }
 
+#[allow(clippy::large_enum_variant)] // dua varian stream, dipakai langsung (bukan koleksi)
 pub enum Conn {
     Tcp(TcpStream),
     Tor(DataStream),
@@ -206,7 +207,12 @@ async fn lan_auto(role: Role, my_fp: &str, target_fp: &str) -> Result<TcpStream,
     let daemon = lan::new_daemon()?;
     match role {
         Role::Responder => {
-            let listener = TcpListener::bind("0.0.0.0:0").await?;
+            // NET-6: ikat ke IP LAN spesifik bila diketahui, bukan 0.0.0.0 yang
+            // mengekspos SEMUA interface (termasuk VPN/publik). Fallback 0.0.0.0.
+            let listener = match lan::local_lan_ips().first() {
+                Some(ip) => TcpListener::bind((*ip, 0)).await?,
+                None => TcpListener::bind("0.0.0.0:0").await?,
+            };
             let port = listener.local_addr()?.port();
             lan::advertise(&daemon, my_fp, port)?;
             let (stream, _peer) = listener.accept().await?;

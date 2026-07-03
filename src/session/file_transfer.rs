@@ -19,7 +19,7 @@ pub(crate) const CHUNK_SIZE: usize = 60 * 1024;
 pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Batas atas jumlah chunk yang mungkin untuk file valid (ceil(4 GiB / 60 KiB)).
-pub(crate) const MAX_CHUNK_COUNT: u32 = ((MAX_FILE_BYTES + CHUNK_SIZE as u64 - 1) / CHUNK_SIZE as u64) as u32;
+pub(crate) const MAX_CHUNK_COUNT: u32 = MAX_FILE_BYTES.div_ceil(CHUNK_SIZE as u64) as u32;
 
 /// Batas atas keras untuk deadline penerimaan file (24 jam). Mencegah peer
 /// menonaktifkan timeout dengan mengirim `total_bytes` sangat besar (DoS-3).

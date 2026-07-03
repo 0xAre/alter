@@ -372,7 +372,7 @@ pub(crate) fn pm_save(app: &mut App) {
         return;
     };
 
-    match vault::update_slot_v3(vault_bytes, &**master, slot, &app.pm_entries) {
+    match vault::update_slot_v3(vault_bytes, master, slot, &app.pm_entries) {
         Ok(new_vault) => {
             // new_vault sudah Box<[u8; VAULT_V3_SIZE]> (heap) — jangan re-box.
             if vault::write_vault_v3(&app.vault_path, &new_vault).is_ok() {

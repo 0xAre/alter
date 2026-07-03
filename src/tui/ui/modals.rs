@@ -190,7 +190,7 @@ pub(super) fn render_file_received_modal(f: &mut Frame, app: &App, area: Rect) {
         "  [S] Simpan ke disk   [T] Tolak"
     };
 
-    let height: u16 = if *is_image { 10 } else { 10 };
+    let height: u16 = 10;
     let popup = centered_rect_abs(64, height, area);
     f.render_widget(Clear, popup);
 

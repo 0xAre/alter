@@ -101,6 +101,13 @@ pub(super) fn trigger_service_launch(app: &mut App) {
         app.tor_connecting = true;
         app.set_notif_info("Menyiapkan onion service…");
     }
+    // NET-3: tanpa kontak ber-restricted-discovery, descriptor onion dipublish
+    // PUBLIK ke HSDir (kehadiran service bisa terdeteksi). Surface, jangan senyap.
+    if auth_keys.is_empty() {
+        app.set_notif_warn(
+            "[!] Descriptor onion PUBLIK (belum ada kontak restricted) — tambah kontak untuk sembunyikan kehadiran.",
+        );
+    }
 
     let tx = app.tor_restart_result_tx.clone();
     tokio::spawn(async move {

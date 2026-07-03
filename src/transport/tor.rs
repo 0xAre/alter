@@ -44,8 +44,13 @@ pub struct TorContext {
     client: BootstrappedTor,
     _service: Arc<RunningOnionService>,
     pub onion_address: String,
-    incoming: Mutex<mpsc::UnboundedReceiver<DataStream>>,
+    incoming: Mutex<mpsc::Receiver<DataStream>>,
 }
+
+/// NET-4: batas antrian stream masuk. Channel bounded memberi backpressure ke
+/// accept loop sehingga peer jahat tak bisa membanjiri sirkuit rendezvous dan
+/// menguras memori (dulu `unbounded_channel`).
+const INCOMING_QUEUE_CAP: usize = 8;
 
 /// Inject client auth secret key ke keystore arti untuk satu onion address.
 ///
@@ -176,16 +181,19 @@ impl TorContext {
             .display_unredacted()
             .to_string();
 
-        let (in_tx, in_rx) = mpsc::unbounded_channel::<DataStream>();
+        let (in_tx, in_rx) = mpsc::channel::<DataStream>(INCOMING_QUEUE_CAP);
         tokio::spawn(async move {
             let mut streams = Box::pin(handle_rend_requests(rend_stream));
             while let Some(req) = streams.next().await {
                 match req.accept(Connected::new_empty()).await {
-                    Ok(ds) => {
-                        if in_tx.send(ds).is_err() {
-                            break;
-                        }
-                    }
+                    // NET-4: bounded channel → backpressure. Bila antrian penuh
+                    // (konsumen belum menarik), stream baru di-drop (ditutup)
+                    // alih-alih menumpuk tanpa batas di memori.
+                    Ok(ds) => match in_tx.try_send(ds) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                        Err(mpsc::error::TrySendError::Full(_)) => continue, // drop kelebihan
+                    },
                     Err(_) => continue,
                 }
             }

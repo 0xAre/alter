@@ -4,11 +4,9 @@
 //! SEC-04: mlock secrets ke RAM agar tidak swap ke disk.
 //!
 //! Catatan per platform:
-//! - Linux   : prctl(PR_SET_NAME) + mlock(2) + madvise(MADV_DONTDUMP=16).
-//!             Kernel limit PR_SET_NAME = 15 karakter.
-//! - macOS   : pthread_setname_np + mlock(2).
-//! - Windows : SetConsoleTitleW + VirtualLock (butuh hak istimewa; gagal secara
-//!             diam-diam bila tidak tersedia — graceful fallback).
+//! - Linux: prctl(PR_SET_NAME, maks 15 char) + mlock(2) + madvise(MADV_DONTDUMP).
+//! - macOS: pthread_setname_np + mlock(2).
+//! - Windows: SetConsoleTitleW + VirtualLock (bisa gagal; status dikembalikan).
 //!
 //! No-op di platform lain.
 

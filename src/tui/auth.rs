@@ -305,7 +305,7 @@ pub(super) fn do_migrate(app: &mut App) {
         }
     };
 
-    if let Err(_) = vault::write_vault_v3(&app.vault_path, &v3) {
+    if vault::write_vault_v3(&app.vault_path, &v3).is_err() {
         app.auth_error = Some("Gagal menulis vault ke disk.".into());
         return;
     }

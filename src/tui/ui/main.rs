@@ -550,7 +550,7 @@ pub(super) fn render_chat_line(line: &super::super::types::ChatLine) -> Vec<Line
             Line::from(vec![
                 Span::styled("     ╷ ", Style::default().fg(DIM)),
                 Span::styled(
-                    format!("{quote}"),
+                    quote.to_string(),
                     Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
                 ),
             ]),

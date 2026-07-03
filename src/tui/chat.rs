@@ -80,11 +80,10 @@ pub(super) fn handle_main_key(
             }
             KeyCode::Backspace => { app.add_buffer.pop(); }
             KeyCode::Enter => add_contact_from_buffer(app),
-            KeyCode::Char(c) => {
-                if app.add_buffer.len() < 200 { // invite code v2 = 128 chars base64
+            KeyCode::Char(c)
+                if app.add_buffer.len() < 200 => { // invite code v2 = 128 chars base64
                     app.add_buffer.push(c);
                 }
-            }
             _ => {}
         },
 
@@ -105,11 +104,10 @@ pub(super) fn handle_main_key(
                 app.mode = Mode::Browsing;
                 app.rename_buffer.clear();
             }
-            KeyCode::Char(c) => {
-                if app.rename_buffer.len() < 64 {
+            KeyCode::Char(c)
+                if app.rename_buffer.len() < 64 => {
                     app.rename_buffer.push(c);
                 }
-            }
             _ => {}
         },
 
@@ -167,12 +165,11 @@ pub(super) fn handle_main_key(
                         app.set_notif_info("[!] Belum ada pesan untuk dibalas.");
                     }
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
                     // Batas 512 karakter untuk pesan chat
-                    if app.input.len() < MAX_INPUT_LEN {
+                    if app.input.len() < MAX_INPUT_LEN => {
                         app.input.push(c);
                     }
-                }
                 _ => {}
             }
         }
