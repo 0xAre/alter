@@ -211,7 +211,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.5.3
+## Status — v0.5.4
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -228,6 +228,20 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.5.4** — Verifikasi Acceptance Criteria FT-01 + Fuzzing
+- Verifikasi 14 acceptance criteria PRD FT-01 terhadap kode nyata: 4 bug protokol nyata
+  ditutup (FileHeader kedua diam-diam menimpa transfer aktif, reject file tak memberi tahu
+  pengirim, file nama-sama saling menimpa diam-diam, jalur gagal tak tercatat di riwayat chat)
+- Modal konfirmasi eksplisit [Y/N] untuk file > 100 MB sebelum terkirim (warning, bukan hard block)
+- Room ditutup lokal mid-transfer kini kirim `TYPE_CANCEL` eksplisit ke peer (bukan cuma
+  sinyal generik disconnect) — perbaikan `leave_room()` yang sebelumnya abort task sebelum
+  jalur graceful-close sempat jalan
+- Timeout negosiasi Capability 5 detik: peer protokol lama dapat notifikasi eksplisit
+  "file transfer tidak didukung" di chat, bukan diam di default
+- Fuzz targets (`fuzz/`): `decode_invite`, `deserialize_contacts`, `padding::unpad`,
+  `PmStore::from_plaintext` — proyek dipecah jadi lib+bin (`src/lib.rs`) supaya fuzz crate
+  bisa memanggil parser internal langsung
 
 **v0.5.3** — Audit Keamanan (LAPORAN-AUDIT-KEAMANAN.md, tuntas Critical→Info)
 - Vault v3 multi-slot: setiap passphrase (dikenal/tak-dikenal) buka PM fungsional & persisten — tidak ada oracle deniability, tiap tulis re-randomize seluruh vault
