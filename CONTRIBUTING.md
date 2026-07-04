@@ -64,27 +64,93 @@ Untuk perubahan besar (arsitektur, protokol, crypto): **buka Issue dulu** untuk 
 
 ## Setup Lingkungan
 
-### Prasyarat
+Panduan ini mengasumsikan mesinmu **belum punya Rust, Git, atau toolchain apa pun** untuk ALTER. Ikuti sesuai OS-mu, dari langkah 0.
+
+> Catatan dependensi: ALTER tidak butuh OpenSSL/library native lain — SQLite di-bundle (dikompilasi dari source) dan TLS pakai rustls murni. Yang wajib disiapkan hanya: **Git**, **Rust toolchain**, dan (khusus Windows) **MSVC Build Tools** karena `rustc` di Windows butuh linker C++ dari Microsoft.
+
+### Langkah 1 — Install Git
+
+**Windows:**
+```bash
+winget install --id Git.Git -e --source winget
+```
+(Atau unduh installer dari https://git-scm.com/download/win jika `winget` tidak tersedia.)
+
+**macOS:**
+```bash
+xcode-select --install   # menyediakan git bawaan Apple
+# atau via Homebrew:
+brew install git
+```
+
+**Linux (Debian/Ubuntu):**
+```bash
+sudo apt update && sudo apt install -y git build-essential pkg-config
+```
+
+**Linux (Fedora):**
+```bash
+sudo dnf install -y git gcc gcc-c++ make pkgconf-pkg-config
+```
+
+**Linux (Arch):**
+```bash
+sudo pacman -Syu --needed git base-devel pkgconf
+```
+
+Verifikasi:
+```bash
+git --version
+```
+
+### Langkah 2 — Install Rust (via rustup)
+
+`rustup` adalah installer resmi Rust — mengurus toolchain, update, dan komponen tambahan.
+
+**Windows tambahan (wajib sebelum install Rust):** rustc di Windows butuh MSVC linker.
+```bash
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+Setelah selesai, unduh & jalankan installer Rust dari https://rustup.rs (`rustup-init.exe`), atau via `winget`:
+```bash
+winget install --id Rustlang.Rustup -e --source winget
+```
+Ikuti wizard `rustup-init` — pilih opsi default (`1) Proceed with installation`). **Restart terminal** setelah selesai agar `PATH` ter-update.
+
+**macOS / Linux:**
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+Pilih opsi default (`1) Proceed with installation`), lalu muat ulang shell:
+```bash
+source "$HOME/.cargo/env"
+```
+
+Verifikasi:
+```bash
+rustc --version    # harus >= 1.89
+cargo --version
+```
+
+Jika rustc lebih lama dari 1.89 (misalnya dari package manager distro, bukan rustup), update:
+```bash
+rustup update stable
+```
+
+### Langkah 3 — Komponen tambahan Rust
 
 ```bash
-# Rust toolchain (stable ≥ 1.89)
-rustup update stable
-
-# Komponen tambahan
 rustup component add clippy rustfmt
 ```
 
-**Windows tambahan:**
-- Visual Studio Build Tools dengan MSVC C++ toolset
-- Tidak perlu OpenSSL — SQLite bundled, TLS via rustls
-
-### Clone & Build
+### Langkah 4 — Clone & Build ALTER
 
 ```bash
 git clone https://github.com/0xAre/alter
 cd alter
 
-# Debug build (cepat)
+# Debug build (cepat) — build pertama akan lama karena mengompilasi
+# semua dependency (termasuk arti-client/Tor dan sqlite bundled) dari source
 cargo build
 
 # Run tests
@@ -96,6 +162,8 @@ cargo clippy -- -D warnings
 # Format check
 cargo fmt --check
 ```
+
+Jika `cargo build` berhasil tanpa error, environment sudah siap.
 
 ### Run Lokal (Testing 2 Instance)
 
@@ -319,36 +387,15 @@ networking, atau threat model? Jelaskan implikasinya.]
 
 ## Security Policy
 
-### Melaporkan Kerentanan
-
 **Jangan buka public issue untuk kerentanan keamanan.**
 
-Kirim laporan ke maintainer secara private (lihat profil GitHub untuk kontak). Sertakan:
-
-1. Deskripsi kerentanan
-2. Langkah reproduksi
-3. Versi ALTER yang terpengaruh
-4. Dampak yang potensial
-5. Saran mitigasi (opsional)
-
-### Response Time
-
-- Acknowledgment: dalam 72 jam
-- Status update: setiap 7 hari
-- Fix: bergantung severity
-
-### Scope
-
-**In scope (mohon laporkan):**
-- Kelemahan pada Noise handshake atau verifikasi identitas
-- Memory leak dari secret material (passphrase, private key)
-- Bypass autentikasi
-- Kerentanan pada vault encryption
-
-**Out of scope (tidak perlu dilaporkan):**
-- Traffic analysis (sudah diketahui, roadmap M3)
-- Process name identifiable (sudah diketahui, roadmap M3)
-- Kerentanan pada dependencies upstream (laporkan ke upstream)
+Kebijakan pelaporan kerentanan (kanal, scope in/out, response time, versi yang
+didukung) sudah dipindah seluruhnya ke [SECURITY.md](SECURITY.md) — dokumen itu
+satu-satunya sumber acuan, supaya tidak ada dua kebijakan berbeda yang bisa basi
+seperti sebelumnya (kanal kontak, scope, dan SLA di sini sudah usang sejak milestone
+awal proyek). Kanal utama saat ini: [GitHub Private Security
+Advisory](https://github.com/0xAre/alter/security/advisories/new), bukan email pribadi
+maintainer.
 
 ---
 

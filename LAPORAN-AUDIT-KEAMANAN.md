@@ -469,6 +469,10 @@ ber-drop-zeroize menyeluruh; jangan pindah ke `abort` tanpa hook.
 - **L-05** (`src/transport/obfs4.rs:63-79`): `detect()` ambil match pertama di PATH + hanya
   `is_file()`; bila kelak dieksekusi, rentan PATH-hijack/TOCTOU (khususnya Windows). → resolusi ke
   path absolut tepercaya + verifikasi sebelum spawn.
+  *(Re-verifikasi 5 Jul 2026, menuju rilis 1.0: masih LATEN — `grep -rn "Command::new" src/`
+  nol hasil di seluruh codebase; `obfs4_status`/`detect()` hanya dipakai untuk `badge_label()` di
+  `tui/ui/main.rs:173`, tidak pernah untuk spawn proses. Tetap wajib ditinjau ulang saat integrasi
+  PT v2 benar-benar mengeksekusi biner — lihat PLAN-RELEASE-v1.0.0.md WS-4.)*
 - **L-06** (`src/contacts/mod.rs:59-74,140-148`; `vault.rs:204-206`): KDF kontak/onion memakai
   raw-hash `BLAKE2s(secret || context)` (aman dari length-extension, tapi bukan HKDF baku); vault
   ditulis tanpa mode `0600` & tanpa atomic write (temp+rename). → gunakan HKDF/keyed-BLAKE2;
