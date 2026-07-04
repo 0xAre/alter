@@ -211,7 +211,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.5.4
+## Status — v0.5.5
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -228,6 +228,18 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.5.5** — Fix: Registrasi & Migrasi Vault Terasa "Stuck"
+- Bug nyata (bukan cuma hardware lambat): registrasi vault baru dan migrasi vault
+  v1/v2->v3 menjalankan 2x Argon2id (m=64MB) **langsung di key handler**, menahan
+  render loop TANPA spinner sampai KDF selesai — beda dari jalur unlock yang sudah
+  benar. Di hardware lambat/dibawah beban, ini kelihatan seperti aplikasi freeze
+  total setelah passphrase dimasukkan
+- Fix: kedua jalur (registrasi & migrasi) sekarang pakai `spawn_blocking` + screen
+  spinner baru (`Screen::Creating`/`Screen::Migrating`) — sama pola dengan unlock
+  vault yang sudah benar sejak v0.5.0
+- Migrasi vault lama dijamin tetap pertahankan identitas/fingerprint (bukan
+  generate keypair baru) — dikunci via test eksplisit
 
 **v0.5.4** — Verifikasi Acceptance Criteria FT-01 + Fuzzing
 - Verifikasi 14 acceptance criteria PRD FT-01 terhadap kode nyata: 4 bug protokol nyata
