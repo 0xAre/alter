@@ -11,7 +11,7 @@ use crate::transport::{self, LanMode};
 
 use super::app::App;
 use super::contact::{persist_contacts, copy_invite, trigger_service_launch};
-use super::types::{ChatLine, FileTransferUiState, Mode, RoomState};
+use super::types::{ChatLine, FileTransferUiState, Mode, RoomState, Who};
 
 pub(super) fn handle_main_key(
     app: &mut App,
@@ -26,6 +26,11 @@ pub(super) fn handle_main_key(
     // FT-AC-02: intercept [y/n] saat modal konfirmasi file besar (>100 MB) aktif.
     if matches!(&app.file_transfer, FileTransferUiState::ConfirmLarge(..)) {
         return handle_confirm_large_key(app, key);
+    }
+    // Reply UX-02: mode "pilih pesan untuk dibalas" (Ctrl+R) aktif — intercept
+    // semua input, hanya [↑/↓/Enter/Esc] yang berarti di sini.
+    if let Some(idx) = app.select_reply_idx {
+        return handle_select_reply_key(app, idx, key);
     }
 
     match app.mode {
@@ -131,6 +136,18 @@ pub(super) fn handle_main_key(
                     } else {
                         app.mode = Mode::SendFile;
                         app.send_file_buffer.clear();
+                    }
+                }
+                return false;
+            }
+            // Reply UX-02: Ctrl+R buka mode pilih pesan — beda dari 'r' polos
+            // (yang cuma mengutip pesan terakhir dari peer), ini bisa memilih
+            // pesan mana pun (milik sendiri maupun peer) di riwayat yang tampil.
+            if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                if app.room == RoomState::Open && app.replying_to.is_none() {
+                    match (0..app.messages.len()).rev().find(|&i| is_selectable(&app.messages[i])) {
+                        Some(last) => app.select_reply_idx = Some(last),
+                        None => app.set_notif_info("[!] Belum ada pesan untuk dibalas."),
                     }
                 }
                 return false;
@@ -381,6 +398,7 @@ fn leave_room(
     app.send_file_buffer.clear();
     app.chat_scroll = 0;
     app.replying_to = None;
+    app.select_reply_idx = None;
     app.set_notif_info("Keluar dari sesi. Riwayat dibuang.");
 }
 
@@ -530,6 +548,55 @@ const LARGE_FILE_WARN_LIMIT: u64 = 100 * 1024 * 1024;
 const MAX_INPUT_LEN: usize = 512;
 const SCROLL_STEP: usize = 5;
 
+/// Handler key saat mode "pilih pesan untuk dibalas" aktif (Ctrl+R).
+/// [↑/↓] pindah seleksi antar pesan (melewati System), [Enter] konfirmasi
+/// jadi `replying_to`, [Esc] batal tanpa mengubah apa pun.
+fn handle_select_reply_key(app: &mut App, idx: usize, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Esc => {
+            app.select_reply_idx = None;
+        }
+        KeyCode::Up => {
+            if let Some(prev) = (0..idx).rev().find(|&i| is_selectable(&app.messages[i])) {
+                // Geser viewport mengikuti seleksi supaya pesan yang baru
+                // disorot tetap terlihat walau berada di luar window saat ini.
+                let delta: usize = app.messages[prev..idx].iter().map(visual_lines).sum();
+                app.chat_scroll += delta;
+                app.select_reply_idx = Some(prev);
+            }
+        }
+        KeyCode::Down => {
+            if let Some(next) = (idx + 1..app.messages.len()).find(|&i| is_selectable(&app.messages[i])) {
+                let delta: usize = app.messages[idx..next].iter().map(visual_lines).sum();
+                app.chat_scroll = app.chat_scroll.saturating_sub(delta);
+                app.select_reply_idx = Some(next);
+            }
+        }
+        KeyCode::Enter => {
+            let raw = app.messages[idx].text.clone();
+            let quote = if let Some((_q, actual)) = parse_reply_text(&raw) {
+                actual.to_string()
+            } else {
+                raw
+            };
+            app.replying_to = Some(truncate_quote(&quote));
+            app.select_reply_idx = None;
+        }
+        _ => {}
+    }
+    false
+}
+
+/// Pesan System tidak masuk akal untuk dibalas — lewati saat navigasi seleksi.
+fn is_selectable(msg: &ChatLine) -> bool {
+    !matches!(msg.who, Who::System)
+}
+
+/// Jumlah baris visual satu pesan saat dirender (reply = 2 baris, biasa = 1).
+fn visual_lines(msg: &ChatLine) -> usize {
+    if parse_reply_text(&msg.text).is_some() { 2 } else { 1 }
+}
+
 /// Parse format reply: `↩ "quote"\nactual`. Mengembalikan (quote, actual) jika cocok.
 pub(super) fn parse_reply_text(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix("↩ \"")?;
@@ -606,6 +673,7 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 app.send_file_buffer.clear();
                 app.peer_ft_capable = false;
                 app.replying_to = None;
+                app.select_reply_idx = None;
                 app.chat_scroll = 0;
             }
         },
@@ -616,6 +684,7 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.send_file_buffer.clear();
             app.peer_ft_capable = false;
             app.replying_to = None;
+            app.select_reply_idx = None;
             app.chat_scroll = 0;
             app.messages.push(ChatLine::system("Peer keluar dari sesi.".into()));
         }
@@ -625,6 +694,7 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.send_file_buffer.clear();
             app.peer_ft_capable = false;
             app.replying_to = None;
+            app.select_reply_idx = None;
             app.chat_scroll = 0;
             app.set_notif_error(format!("Koneksi gagal: {e}"));
             app.messages.push(ChatLine::system(format!("Error: {e}")));
@@ -742,6 +812,304 @@ fn save_received_file(name: &str, data: &[u8]) -> Result<std::path::PathBuf, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::app::ConnectKind;
+    use crossterm::event::KeyEvent;
+
+    /// Bangun `App` minimal untuk test, siap di `Mode::InRoom` dengan sesi
+    /// terbuka (`RoomState::Open`) — konstruktor tidak menulis apa pun ke
+    /// disk, `vault_path` di sini hanya placeholder yang tidak pernah dibaca.
+    fn test_app() -> App {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            std::path::PathBuf::from("test-vault"),
+            false,
+            ConnectKind::Auto,
+            false,
+            vec![],
+            tx,
+        );
+        app.room = RoomState::Open;
+        app.mode = Mode::InRoom;
+        app
+    }
+
+    fn ctrl_r() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// Skenario 1: Ctrl+R saat `messages` kosong -> tidak ada pesan
+    /// selectable sama sekali, jadi masuk notifikasi info dan mode pilih
+    /// TIDAK aktif (`select_reply_idx` tetap None).
+    #[test]
+    fn ctrl_r_no_messages_shows_info_notif_and_stays_inactive() {
+        let mut app = test_app();
+        assert!(app.messages.is_empty());
+
+        let exit = handle_main_key(&mut app, &mut None, &mut None, ctrl_r());
+
+        assert!(!exit);
+        assert_eq!(app.select_reply_idx, None);
+        assert!(app.notification.is_some(), "harus ada notifikasi info saat tak ada pesan untuk dibalas");
+    }
+
+    /// Skenario 2: semua pesan adalah `Who::System` -> tidak ada yang
+    /// selectable, perilaku harus identik dengan list kosong (skenario 1).
+    #[test]
+    fn ctrl_r_all_system_messages_shows_info_notif_and_stays_inactive() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::system("Sesi aman terbuka.".into()));
+        app.messages.push(ChatLine::system("Peer mendukung file transfer.".into()));
+
+        handle_main_key(&mut app, &mut None, &mut None, ctrl_r());
+
+        assert_eq!(app.select_reply_idx, None);
+        assert!(app.notification.is_some());
+    }
+
+    /// Skenario 3: campuran pesan dengan System di posisi TERAKHIR -> seleksi
+    /// awal harus loncat ke pesan non-System terakhir (index 1), BUKAN index
+    /// literal terakhir (index 2, yang System).
+    #[test]
+    fn ctrl_r_selects_last_non_system_message_not_literal_last() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("halo".into()));       // idx 0
+        app.messages.push(ChatLine::me("halo juga".into()));    // idx 1 <- harus ini
+        app.messages.push(ChatLine::system("Peer keluar.".into())); // idx 2
+
+        let exit = handle_main_key(&mut app, &mut None, &mut None, ctrl_r());
+
+        assert!(!exit);
+        assert_eq!(app.select_reply_idx, Some(1));
+    }
+
+    /// Skenario 11: Ctrl+R DITOLAK (tidak masuk mode pilih) bila
+    /// `replying_to` sudah terisi sebelumnya — guard `replying_to.is_none()`.
+    #[test]
+    fn ctrl_r_rejected_when_already_replying() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("halo".into()));
+        app.replying_to = Some("sedang membalas".into());
+
+        handle_main_key(&mut app, &mut None, &mut None, ctrl_r());
+
+        assert_eq!(app.select_reply_idx, None, "Ctrl+R tidak boleh aktifkan mode pilih saat sudah ada reply pending");
+    }
+
+    /// Skenario 4: navigasi Up dari tengah list harus MELEWATI pesan
+    /// `Who::System` yang berada di antaranya, tidak berhenti di situ.
+    #[test]
+    fn select_reply_up_skips_system_messages() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("pesan A".into()));      // idx 0 <- target
+        app.messages.push(ChatLine::system("notif sistem".into())); // idx 1 (skip)
+        app.messages.push(ChatLine::me("pesan B".into()));        // idx 2 (mulai di sini)
+
+        handle_select_reply_key(&mut app, 2, key(KeyCode::Up));
+
+        assert_eq!(app.select_reply_idx, Some(0), "harus lompat ke idx 0, melewati System di idx 1");
+    }
+
+    /// Skenario 5: navigasi Up saat sudah di pesan paling awal yang
+    /// selectable -> tidak ada perubahan apa pun (tidak panic, idx tetap).
+    #[test]
+    fn select_reply_up_at_first_selectable_is_noop() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("pesan pertama".into())); // idx 0
+        app.messages.push(ChatLine::me("pesan kedua".into()));     // idx 1
+        // Set idx SEBELUM memanggil handler — kalau tidak, assersi "tetap
+        // None" lolos secara trivial (None memang nilai default test_app())
+        // tanpa benar-benar membuktikan "idx yang sudah ada tidak tersentuh".
+        app.select_reply_idx = Some(0);
+        let scroll_before = app.chat_scroll;
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Up));
+
+        assert_eq!(app.select_reply_idx, Some(0), "handler tidak boleh mengubah idx bila tak ada prev");
+        assert_eq!(app.chat_scroll, scroll_before, "scroll tidak boleh berubah kalau tidak ada pesan sebelumnya");
+    }
+
+    /// Skenario 6: navigasi Down saat sudah di pesan paling akhir yang
+    /// selectable -> tidak ada perubahan apa pun (tidak panic).
+    #[test]
+    fn select_reply_down_at_last_selectable_is_noop() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("pesan pertama".into())); // idx 0
+        app.messages.push(ChatLine::me("pesan kedua".into()));     // idx 1
+        // Sama alasan dengan test di atas: set idx dulu supaya assersi
+        // benar-benar membuktikan idx TIDAK berubah, bukan sekadar tetap
+        // di nilai default None.
+        app.select_reply_idx = Some(1);
+        let scroll_before = app.chat_scroll;
+
+        handle_select_reply_key(&mut app, 1, key(KeyCode::Down));
+
+        assert_eq!(app.select_reply_idx, Some(1), "handler tidak boleh mengubah idx bila tak ada next");
+        assert_eq!(app.chat_scroll, scroll_before);
+    }
+
+    /// Skenario 7 (arah Up): chat_scroll harus BERTAMBAH sesuai `visual_lines`
+    /// saat melewati pesan reply (2 baris) — beda dari pesan biasa (1 baris).
+    /// Delta dihitung dari `messages[prev..idx]` — pesan pada slice ini adalah
+    /// `prev` itu sendiri (idx == prev + 1 pada kasus tanpa System di antara),
+    /// jadi delta = visual_lines(messages[prev]).
+    #[test]
+    fn select_reply_up_adds_scroll_by_visual_lines_of_reply_message() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("target".into()));                // idx 0
+        app.messages.push(ChatLine::me("↩ \"quote\"\nisi balasan".into())); // idx 1, prev dari idx 2, 2 baris
+        app.messages.push(ChatLine::peer("mulai di sini".into()));         // idx 2 <- start
+        app.chat_scroll = 0;
+
+        handle_select_reply_key(&mut app, 2, key(KeyCode::Up));
+
+        assert_eq!(app.select_reply_idx, Some(1), "prev selectable dari idx 2 adalah idx 1");
+        assert_eq!(app.chat_scroll, 2, "delta = visual_lines(messages[1]) = 2 karena idx 1 adalah pesan reply");
+    }
+
+    /// Skenario 7 (arah Down): chat_scroll harus BERKURANG (saturating_sub)
+    /// sesuai visual_lines pesan biasa (1 baris) yang dilewati.
+    #[test]
+    fn select_reply_down_subtracts_scroll_by_visual_lines_of_plain_message() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("pesan biasa".into())); // idx 0, 1 baris
+        app.messages.push(ChatLine::me("pesan lain".into()));    // idx 1
+        app.chat_scroll = 5;
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Down));
+
+        assert_eq!(app.select_reply_idx, Some(1));
+        assert_eq!(app.chat_scroll, 4, "delta 1 baris (pesan biasa di idx 0) dikurangi dari scroll awal 5");
+    }
+
+    /// saturating_sub harus mencegah underflow saat chat_scroll sudah 0 dan
+    /// delta yang dikurangi lebih besar (mis. melewati pesan reply 2 baris).
+    #[test]
+    fn select_reply_down_scroll_saturates_at_zero() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("↩ \"quote\"\nisi".into())); // idx 0, 2 baris
+        app.messages.push(ChatLine::me("lainnya".into()));            // idx 1
+        app.chat_scroll = 0;
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Down));
+
+        assert_eq!(app.chat_scroll, 0, "tidak boleh underflow, harus mentok di 0");
+    }
+
+    /// Skenario 8: Enter pada pesan biasa -> replying_to terisi (di-truncate
+    /// via truncate_quote) dan select_reply_idx kembali None.
+    #[test]
+    fn select_reply_enter_on_plain_message_sets_replying_to() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("halo dunia".into())); // idx 0
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Enter));
+
+        assert_eq!(app.replying_to, Some("halo dunia".to_string()));
+        assert_eq!(app.select_reply_idx, None);
+    }
+
+    /// Skenario 9: Enter pada pesan yang ITU SENDIRI sebuah reply -> hasil
+    /// replying_to harus berisi bagian `actual` SAJA, bukan raw mentah dengan
+    /// prefix kutipan lama (`↩ "..."\n`).
+    #[test]
+    fn select_reply_enter_on_reply_message_uses_actual_part_only() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("↩ \"quote lama\"\nbalasan aktual".into())); // idx 0
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Enter));
+
+        assert_eq!(app.replying_to, Some("balasan aktual".to_string()));
+        assert!(
+            !app.replying_to.as_ref().unwrap().contains("quote lama"),
+            "tidak boleh membawa prefix kutipan lama dari pesan yang dipilih"
+        );
+    }
+
+    /// Enter pada pesan panjang harus lewat truncate_quote (maks 60 char + …).
+    #[test]
+    fn select_reply_enter_truncates_long_message() {
+        let mut app = test_app();
+        let long_text = "x".repeat(100);
+        app.messages.push(ChatLine::peer(long_text));
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Enter));
+
+        let result = app.replying_to.unwrap();
+        assert_eq!(result.chars().count(), 61, "60 char + 1 karakter ellipsis");
+        assert!(result.ends_with('…'));
+    }
+
+    /// Skenario 10: Esc keluar dari mode pilih (select_reply_idx -> None)
+    /// TANPA menyentuh replying_to sama sekali — nilai sebelumnya (termasuk
+    /// None) harus tetap identik setelah Esc.
+    #[test]
+    fn select_reply_esc_clears_selection_without_touching_replying_to() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("halo".into()));
+        app.replying_to = None;
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Esc));
+
+        assert_eq!(app.select_reply_idx, None);
+        assert_eq!(app.replying_to, None, "Esc tidak boleh mengubah replying_to yang sudah None");
+    }
+
+    /// Variasi skenario 10 dengan replying_to yang SUDAH terisi sebelumnya —
+    /// memverifikasi Esc benar-benar tidak menyentuhnya (bukan cuma "masih
+    /// None karena kebetulan belum diisi").
+    #[test]
+    fn select_reply_esc_preserves_existing_replying_to() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("halo".into()));
+        app.replying_to = Some("reply yang sudah ada".into());
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Esc));
+
+        assert_eq!(app.select_reply_idx, None);
+        assert_eq!(app.replying_to, Some("reply yang sudah ada".to_string()));
+    }
+
+    /// Key lain (mis. karakter biasa) saat mode pilih aktif harus no-op:
+    /// select_reply_idx dan replying_to tidak berubah sama sekali. Field
+    /// `select_reply_idx` diset manual di sini karena `handle_select_reply_key`
+    /// sendiri tidak membacanya — ini mereplikasi state yang dijaga caller
+    /// (`handle_main_key`) supaya assert di bawah bermakna (bukan cuma None
+    /// yang kebetulan belum diisi).
+    #[test]
+    fn select_reply_other_key_is_noop() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("halo".into()));
+        app.messages.push(ChatLine::me("dunia".into()));
+        app.select_reply_idx = Some(0);
+        app.replying_to = None;
+
+        handle_select_reply_key(&mut app, 0, key(KeyCode::Char('z')));
+
+        assert_eq!(app.select_reply_idx, Some(0), "no-op: idx tidak berubah");
+        assert_eq!(app.replying_to, None);
+    }
+
+    /// Integrasi: setelah Ctrl+R mengaktifkan mode pilih, `handle_main_key`
+    /// harus mencegat SEMUA tombol berikutnya (termasuk Enter) ke
+    /// `handle_select_reply_key` — diverifikasi lewat efek Enter (set
+    /// replying_to) yang hanya mungkin terjadi lewat jalur intercept itu.
+    #[test]
+    fn handle_main_key_routes_to_select_reply_when_active() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("pesan satu".into()));
+
+        handle_main_key(&mut app, &mut None, &mut None, ctrl_r());
+        assert_eq!(app.select_reply_idx, Some(0));
+
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Enter));
+
+        assert_eq!(app.replying_to, Some("pesan satu".to_string()));
+        assert_eq!(app.select_reply_idx, None);
+    }
 
     /// FT-AC-07: nama file dari peer TIDAK TERPERCAYA yang mengandung path
     /// traversal harus di-strip ke basename saja — file akhir wajib berada

@@ -456,8 +456,9 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     }
 
     // Render messages dalam window
-    for msg in &app.messages[start_msg_idx..] {
-        lines.extend(render_chat_line(msg));
+    for (i, msg) in app.messages[start_msg_idx..].iter().enumerate() {
+        let selected = app.select_reply_idx == Some(start_msg_idx + i);
+        lines.extend(render_chat_line(msg, selected));
     }
 
     // Connecting/Handshaking spinner
@@ -478,8 +479,15 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
 
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[1]);
 
-    // rows[2]: FT status, atau reply context bila tidak ada transfer aktif
-    let ft_line = match &app.file_transfer {
+    // rows[2]: FT status, mode pilih-pesan, atau reply context
+    let ft_line = if app.select_reply_idx.is_some() {
+        Line::from(vec![
+            Span::styled("  ▸ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled("Pilih pesan untuk dibalas  ", Style::default().fg(DIM)),
+            Span::styled("[↑↓] pindah  [Enter] balas  [Esc] batal", Style::default().fg(ACCENT)),
+        ])
+    } else {
+    match &app.file_transfer {
         FileTransferUiState::None | FileTransferUiState::Prompting(..) => {
             if let Some(ref quote) = app.replying_to {
                 Line::from(vec![
@@ -529,6 +537,7 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
                 Span::styled("[Y] [N]", Style::default().fg(WARNING).add_modifier(Modifier::BOLD)),
             ])
         }
+    }
     };
     f.render_widget(Paragraph::new(ft_line), rows[2]);
 
@@ -554,7 +563,15 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(input_line), rows[4]);
 }
 
-pub(super) fn render_chat_line(line: &super::super::types::ChatLine) -> Vec<Line<'_>> {
+pub(super) fn render_chat_line(line: &super::super::types::ChatLine, selected: bool) -> Vec<Line<'_>> {
+    // Reply UX-02: baris pertama diberi marker "▸" saat pesan ini sedang
+    // disorot dalam mode pilih-pesan (Ctrl+R), pengganti indent 2-spasi biasa.
+    let marker = if selected {
+        Span::styled("▸ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+    } else {
+        Span::raw("  ")
+    };
+
     // Cek apakah pesan adalah reply (format: `↩ "quote"\nactual`)
     if let Some((quote, actual)) = parse_reply_text(&line.text) {
         let (arrow, arrow_style, text_style) = match line.who {
@@ -563,9 +580,10 @@ pub(super) fn render_chat_line(line: &super::super::types::ChatLine) -> Vec<Line
             Who::System => ("  ·  ", Style::default().fg(DIM), Style::default().fg(DIM)),
         };
         return vec![
-            // Baris 1: kutipan (dim, italic)
+            // Baris 1: marker seleksi + kutipan (dim, italic)
             Line::from(vec![
-                Span::styled("     ╷ ", Style::default().fg(DIM)),
+                marker,
+                Span::styled("   ╷ ", Style::default().fg(DIM)),
                 Span::styled(
                     quote.to_string(),
                     Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
@@ -582,16 +600,21 @@ pub(super) fn render_chat_line(line: &super::super::types::ChatLine) -> Vec<Line
     // Pesan biasa — satu baris
     vec![match line.who {
         Who::Me => Line::from(vec![
-            Span::styled("  → ", Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD)),
+            marker,
+            Span::styled("→ ", Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD)),
             Span::styled(line.text.clone(), Style::default().fg(SUCCESS)),
         ]),
         Who::Peer => Line::from(vec![
-            Span::styled("  ← ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            marker,
+            Span::styled("← ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             Span::raw(line.text.clone()),
         ]),
-        Who::System => Line::from(Span::styled(
-            format!("  ·  {}", line.text),
-            Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
-        )),
+        Who::System => Line::from(vec![
+            marker,
+            Span::styled(
+                format!(" ·  {}", line.text),
+                Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+            ),
+        ]),
     }]
 }

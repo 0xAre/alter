@@ -203,6 +203,9 @@ pub(crate) struct App {
     /// Teks kutipan yang sedang dibalas; None jika tidak dalam mode reply.
     /// Format di wire: `↩ "quote…"\nactual_reply`
     pub replying_to: Option<String>,
+    /// Indeks pesan (di `messages`) yang sedang disorot dalam mode "pilih pesan
+    /// untuk dibalas" (Ctrl+R). None = mode pilih tidak aktif.
+    pub select_reply_idx: Option<usize>,
 
     // ─── LEAK-2: Clipboard higienis ───────────────────────────────────────
     /// Tick saat clipboard harus di-auto-clear (None = tak ada yang perlu).
@@ -297,6 +300,7 @@ impl App {
             pending_image_render: None,
             chat_scroll: 0,
             replying_to: None,
+            select_reply_idx: None,
             clipboard_clear_at: None,
             clipboard_owned: None,
         }
