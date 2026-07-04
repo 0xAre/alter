@@ -10,7 +10,7 @@
 
 **No server. No trace. Just you and who you trust.**
 
-[![Release](https://img.shields.io/badge/release-v0.5.1-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
+[![Release](https://img.shields.io/badge/release-v0.5.3-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.89+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/0xAre/alter/release.yml?style=flat-square)](https://github.com/0xAre/alter/actions)
@@ -120,7 +120,9 @@ VAULT v2 (4096 B)
 | Plausible deniability | ✓ Vault tanpa magic bytes, passphrase decoy membuka PM |
 | Encrypted contact list | ✓ Social graph dienkripsi di disk |
 
-> v0.5.1 — belum diaudit pihak ketiga. Gunakan dengan pertimbangan risiko yang sesuai.
+> v0.5.3 — sudah lewat audit keamanan internal menyeluruh (lihat
+> [LAPORAN-AUDIT-KEAMANAN.md](LAPORAN-AUDIT-KEAMANAN.md)), belum diaudit
+> pihak ketiga independen. Gunakan dengan pertimbangan risiko yang sesuai.
 
 **⚠ Batas model ancaman (baca sebelum mengandalkan deniability):**
 
@@ -209,7 +211,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.5.1
+## Status — v0.5.3
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -226,6 +228,17 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.5.3** — Audit Keamanan (LAPORAN-AUDIT-KEAMANAN.md, tuntas Critical→Info)
+- Vault v3 multi-slot: setiap passphrase (dikenal/tak-dikenal) buka PM fungsional & persisten — tidak ada oracle deniability, tiap tulis re-randomize seluruh vault
+- Fix DoS file transfer: validasi `total_bytes`/`chunk_count`/`idx` sisi-terima, clamp timeout, timeout handshake 120s
+- Render gambar preview in-memory (tanpa file temp di disk), clipboard auto-clear + exclude history/cloud
+- `mlock` diperbaiki ke alamat memori final; `fs-mistrust` disable dibatasi Windows-only
+- LAN discovery (mDNS) jadi **opt-in** (`--lan`), default OFF — identitas tak lagi disiarkan otomatis
+- Restricted discovery Tor: peringatan descriptor publik, accept loop dibatasi (anti-DoS), bind IP LAN spesifik + accept-loop-until-live (anti "koneksi pertama menang")
+- Zeroize & panic-wipe menyeluruh (passphrase, PM key, plaintext sesi, chat/input saat panic)
+- File kontak: migrasi KDF ke HKDF-SHA256 + tulis atomik & permission 0600
+- CI: `cargo test` + `clippy -D warnings` + `cargo audit` otomatis tiap push/PR
 
 **v0.5.1** — File Transfer + UX
 - Transfer file terenkripsi (FT-01): SHA-256 end-to-end, chunked streaming, hingga 4 GB
