@@ -10,7 +10,7 @@
 
 **No server. No trace. Just you and who you trust.**
 
-[![Release](https://img.shields.io/badge/release-v0.5.3-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
+[![Release](https://img.shields.io/badge/release-v0.5.8-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.89+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/0xAre/alter/release.yml?style=flat-square)](https://github.com/0xAre/alter/actions)
@@ -34,7 +34,7 @@ irm https://raw.githubusercontent.com/0xAre/alter/main/install.ps1 | iex
 
 **Linux / macOS:**
 ```bash
-curl -sSfL https://raw.githubusercontent.com/0xAre/alter/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/0xAre/alter/main/install.sh | bash
 ```
 
 **Cargo (jika Rust sudah ada):**
@@ -211,7 +211,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.5.7
+## Status — v0.5.8
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -228,6 +228,27 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.5.8** — Dokumentasi Keamanan Publik + Installer Resmi Linux/macOS
+- Fitur baru: `Ctrl+R` di dalam sesi chat membuka mode "pilih pesan untuk dibalas" —
+  navigasi ↑/↓ menyorot pesan mana pun di riwayat (beda dari `r` biasa yang hanya
+  mengutip pesan terakhir dari peer), `Enter` konfirmasi jadi balasan, `Esc` batal
+- `install.sh` — installer resmi Linux/macOS. README sudah merujuk skrip ini sejak
+  awal, tapi filenya belum pernah dibuat sampai sekarang; deteksi platform (Linux
+  x86_64 / macOS Apple Silicon, fallback jelas ke `cargo build --release` untuk
+  platform lain), tidak auto-edit dotfile shell (`.bashrc`/`.zshrc`) — hanya cetak
+  instruksi manual, konsisten pola `rustup-init`
+- Perbaikan command instalasi Linux/macOS di README: `| sh` → `| bash` — skrip pakai
+  `set -o pipefail` yang tidak dikenal `dash`/`ash` (default `/bin/sh` di mayoritas
+  distro Linux), sebelumnya akan gagal instan di baris pertama kalau dipipe ke `sh`
+- `SECURITY.md` + `THREAT-MODEL.md` — kebijakan pelaporan kerentanan (kanal utama:
+  GitHub Private Security Advisory, bukan email pribadi) dan dokumen konsolidasi
+  jujur soal apa yang dilindungi ALTER dan apa yang tidak (traffic correlation Tor,
+  presence leak, batasan `--process-name`, dsb). Section "Security Policy" lama di
+  `CONTRIBUTING.md` (basi, masih menyebut milestone "M3") sekarang menunjuk balik ke
+  `SECURITY.md` sebagai satu-satunya sumber acuan
+- Release CI: setiap rilis kini menyertakan `SHA256SUMS` gabungan untuk verifikasi
+  integritas binary yang diunduh
 
 **v0.5.7** — Fix: "LINKING" Tor Terlihat Macet Tanpa Progres
 - Bootstrap TorClient + launch onion service normalnya butuh 30-60 detik (proses
