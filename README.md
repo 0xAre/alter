@@ -211,7 +211,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.5.5
+## Status — v0.5.6
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -228,6 +228,17 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.5.6** — Fix: Layar "Buat Identitas Baru" Membingungkan (terkesan stuck)
+- Bukan bug hang (KDF sudah non-blocking sejak v0.5.5) — ini masalah kejelasan UI:
+  layar registrasi menampilkan 4 field (ALTER + PM, masing-masing + konfirmasi)
+  sekaligus padahal diisi berurutan, field aktif nyaris tak terlihat, dan field
+  yang sudah selesai kembali kosong tanpa penanda apa pun sehingga user baru
+  mengira input hilang / aplikasi diam
+- Tambah indikator "Langkah N dari 4", status per-field (✓ selesai / ▸ aktif /
+  redup belum) dan instruksi spesifik tiap langkah
+- Field yang sudah selesai tidak lagi menampilkan panjang passphrase (kurangi
+  shoulder-surfing); alur validasi, dua-passphrase, dan zeroize tidak berubah
 
 **v0.5.5** — Fix: Registrasi & Migrasi Vault Terasa "Stuck"
 - Bug nyata (bukan cuma hardware lambat): registrasi vault baru dan migrasi vault
