@@ -264,9 +264,9 @@ pub(super) fn render_invite_popup(f: &mut Frame, app: &App, area: Rect) {
     if !app.tor_active() {
         text.push(Line::from(""));
         let note = if app.tor_connecting {
-            "Tor sedang menyambung… onion address akan muncul di invite saat siap."
+            "Sedang LINKING… alamat onion muncul di invite saat status ONLINE."
         } else {
-            "(LAN-only — mode --offline. Tanpa --offline, invite otomatis menyertakan onion.)"
+            "(LOCAL saja — mode --offline. Tanpa --offline, invite menyertakan alamat onion global.)"
         };
         text.push(Line::from(Span::styled(note, Style::default().fg(DIM))));
     }
