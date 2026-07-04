@@ -71,6 +71,11 @@ pub(crate) struct App {
     pub tor_client: Option<BootstrappedTor>,
     pub tor: Option<Arc<TorContext>>,
     pub tor_connecting: bool,
+    /// Tick saat `tor_connecting` pertama jadi true (bootstrap+launch service
+    /// awal, satu fase berkelanjutan — lihat `trigger_service_launch`). Dipakai
+    /// UI untuk tampilkan elapsed time & hint diagnostik pada tunggu lama,
+    /// supaya jelas ini proses jaringan Tor yang lambat (bukan macet).
+    pub tor_connecting_start_tick: Option<u64>,
     /// SEC-13: true saat onion service di-restart untuk update restricted discovery.
     pub tor_restarting: bool,
     /// True saat ada task launch/relaunch onion service yang sedang berjalan —
@@ -223,6 +228,7 @@ impl App {
             tor_client: None,
             tor: None,
             tor_connecting: false,
+            tor_connecting_start_tick: None,
             tor_restarting: false,
             tor_service_pending: false,
             tor_restart_result_tx,
@@ -298,6 +304,13 @@ impl App {
 
     pub fn tor_active(&self) -> bool {
         self.tor.is_some()
+    }
+
+    /// Detik berlalu sejak fase bootstrap+launch Tor mulai, atau `None` bila
+    /// tidak sedang menyambung. Tick interval = 100ms (lihat `tick` di `run`).
+    pub fn tor_connecting_elapsed_secs(&self) -> Option<u64> {
+        self.tor_connecting_start_tick
+            .map(|start| self.tick_count.saturating_sub(start) / 10)
     }
 
     /// MEM-1/SEC-04: kunci halaman memori berisi secret ke RAM SETELAH secret

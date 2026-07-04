@@ -308,12 +308,33 @@ pub(super) fn render_invite_popup(f: &mut Frame, app: &App, area: Rect) {
     )));
     if !app.tor_active() {
         text.push(Line::from(""));
-        let note = if app.tor_connecting {
-            "Sedang LINKING… alamat onion muncul di invite saat status ONLINE."
+        if app.tor_connecting {
+            let elapsed = app.tor_connecting_elapsed_secs().unwrap_or(0);
+            text.push(Line::from(Span::styled(
+                format!("Sedang LINKING… ({elapsed}s) alamat onion muncul di invite saat status ONLINE."),
+                Style::default().fg(DIM),
+            )));
+            // Bootstrap+launch Tor normalnya 30-60 dtk (jaringan Tor asli, bukan
+            // proses lokal) — di atas itu kemungkinan jaringan memblokir/throttle
+            // Tor, firewall/antivirus mengganggu, atau jam sistem meleset (Tor
+            // menolak konsensus bila clock skew). Surface, jangan biarkan user
+            // mengira aplikasi macet tanpa penjelasan.
+            if elapsed > 75 {
+                text.push(Line::from(Span::styled(
+                    "Lebih lama dari normal (30-60 dtk). Cek koneksi internet, firewall/",
+                    Style::default().fg(WARNING),
+                )));
+                text.push(Line::from(Span::styled(
+                    "antivirus yang mungkin blokir Tor, dan jam sistem sudah akurat.",
+                    Style::default().fg(WARNING),
+                )));
+            }
         } else {
-            "(LOCAL saja — mode --offline. Tanpa --offline, invite menyertakan alamat onion global.)"
-        };
-        text.push(Line::from(Span::styled(note, Style::default().fg(DIM))));
+            text.push(Line::from(Span::styled(
+                "(LOCAL saja — mode --offline. Tanpa --offline, invite menyertakan alamat onion global.)",
+                Style::default().fg(DIM),
+            )));
+        }
     }
     text.push(Line::from(""));
     text.push(Line::from(Span::styled(

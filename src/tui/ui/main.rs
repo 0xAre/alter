@@ -124,7 +124,12 @@ pub(super) fn render_header(f: &mut Frame, app: &App, area: Rect) {
         pill(" ◉ ONLINE ".to_string(), ACCENT)
     } else if app.tor_connecting {
         let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
-        pill(format!(" {spinner} LINKING "), WARNING)
+        // Elapsed time di pill: bootstrap+launch Tor normalnya 30-60 dtk —
+        // tanpa angka ini, tunggu lama terlihat identik dengan macet.
+        match app.tor_connecting_elapsed_secs() {
+            Some(s) => pill(format!(" {spinner} LINKING {s}s "), WARNING),
+            None => pill(format!(" {spinner} LINKING "), WARNING),
+        }
     } else {
         pill(" ⌂ LOCAL ".to_string(), Color::Gray)
     };

@@ -65,6 +65,7 @@ pub async fn run(
 
     if tor_rx.is_some() {
         app.tor_connecting = true;
+        app.tor_connecting_start_tick = Some(app.tick_count);
         app.set_notif_info("Menyambung ke Tor di latar belakang (~30-60 dtk)…");
     }
 
@@ -151,10 +152,12 @@ pub async fn run(
                     }
                     Some(Err(e)) => {
                         app.tor_connecting = false;
+                        app.tor_connecting_start_tick = None;
                         app.set_notif_warn(format!("Tor gagal: {e}. Jalan mode LAN saja."));
                     }
                     None => {
                         app.tor_connecting = false;
+                        app.tor_connecting_start_tick = None;
                     }
                 }
                 tor_rx = None;
@@ -164,6 +167,7 @@ pub async fn run(
                     app.tor_service_pending = false;
                     app.tor_restarting = false;
                     app.tor_connecting = false;
+                    app.tor_connecting_start_tick = None;
                     match res {
                         Ok(new_ctx) => {
                             app.tor = Some(new_ctx);

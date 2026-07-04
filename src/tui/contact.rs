@@ -106,6 +106,10 @@ pub(super) fn trigger_service_launch(app: &mut App) {
         app.set_notif_info("Onion service dimuat ulang (restricted discovery)…");
     } else {
         app.tor_connecting = true;
+        // Fase lanjutan dari bootstrap client (mod.rs) — jangan timpa start_tick
+        // bila sudah ada, supaya elapsed time di UI dihitung dari awal proses
+        // (bootstrap+launch), bukan cuma sub-fase launch service.
+        app.tor_connecting_start_tick.get_or_insert(app.tick_count);
         app.set_notif_info("Menyiapkan onion service…");
     }
     // NET-3: tanpa kontak ber-restricted-discovery, descriptor onion dipublish
