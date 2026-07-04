@@ -12,8 +12,9 @@ pub(crate) mod pm;
 pub(crate) mod types;
 mod ui;
 
-// Re-export untuk main.rs
-pub use app::{App, ConnectKind, build_self_keys};
+// Re-export untuk main.rs. `App` sengaja TIDAK direct-export (pub(crate)
+// saja) — murni implementation detail internal tui, tidak dipakai main.rs.
+pub use app::{ConnectKind, build_self_keys};
 
 use std::io;
 use std::path::PathBuf;
@@ -35,7 +36,7 @@ use crate::error::Error;
 use crate::session::{SessionCmd, SessionEvent};
 use crate::transport::tor::{BootstrappedTor, TorContext};
 
-use app::refresh_invite;
+use app::{refresh_invite, App};
 use auth::{apply_unlock_result, handle_create_key, handle_init_key, handle_migrate_key, handle_unlock_key};
 use chat::{handle_main_key, handle_session_event};
 use contact::{inject_all_client_auth_keys, trigger_service_launch};
@@ -288,6 +289,7 @@ pub async fn run(
         // PW-1: byte file/gambar plaintext yang sebelumnya TIDAK disentuh.
         match std::mem::replace(&mut app.file_transfer, FileTransferUiState::None) {
             FileTransferUiState::Prompting(_, mut d) => d.zeroize(),
+            FileTransferUiState::ConfirmLarge(_, mut d) => d.zeroize(),
             FileTransferUiState::Received { mut data, .. } => data.zeroize(),
             _ => {}
         }

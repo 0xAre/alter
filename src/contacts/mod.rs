@@ -214,7 +214,10 @@ fn parse_key32(hexstr: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn deserialize_contacts(s: &str) -> Vec<Contact> {
+/// `pub` (bukan `fn` privat) khusus supaya fuzz target (`fuzz/fuzz_targets/`)
+/// bisa memanggilnya langsung — parser format teks baris-per-baris ini tidak
+/// pernah menyentuh crypto, aman diberi input sepenuhnya arbitrer.
+pub fn deserialize_contacts(s: &str) -> Vec<Contact> {
     let mut out = Vec::new();
     for line in s.lines() {
         if line.trim().is_empty() {

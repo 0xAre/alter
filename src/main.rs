@@ -1,12 +1,3 @@
-mod contacts;
-mod crypto;
-mod error;
-mod identity;
-mod platform;
-mod session;
-mod transport;
-mod tui;
-
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,12 +6,13 @@ use tokio::sync::mpsc;
 
 use zeroize::Zeroizing;
 
-use crate::contacts::Contact;
-use crate::error::Error;
-use crate::identity::keypair::KeyBundle;
-use crate::identity::vault;
-use crate::transport::tor::{BootstrappedTor, TorContext};
-use crate::tui::{build_self_keys, ConnectKind};
+use alter::{contacts, platform, tui};
+use alter::contacts::Contact;
+use alter::error::Error;
+use alter::identity::keypair::KeyBundle;
+use alter::identity::vault;
+use alter::transport::tor::{BootstrappedTor, TorContext};
+use alter::tui::{build_self_keys, ConnectKind};
 
 /// Argumen command line (parser manual — tanpa clap demi binary kecil).
 struct Args {

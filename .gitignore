@@ -1,6 +1,12 @@
 # Build artifacts
 /target
 
+# cargo-fuzz artifacts (dibangkitkan ulang tiap run, jangan commit)
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/Cargo.lock
+
 # Identitas & rahasia — JANGAN pernah commit
 *.key
 id.key

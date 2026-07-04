@@ -62,7 +62,7 @@ impl ConnectKind {
     }
 }
 
-pub struct App {
+pub(crate) struct App {
     pub keys: Option<SelfKeys>,
     pub vault_path: PathBuf,
     /// TorClient ter-bootstrap (belum tentu ada onion service). Ada begitu

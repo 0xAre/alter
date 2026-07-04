@@ -187,6 +187,13 @@ where
     // mencegah FileHeader kedua diam-diam menimpa & meng-zeroize transfer yang
     // sedang berjalan (baik arah masuk maupun keluar).
     let mut ft_tx_active = false;
+    // FT-AC-08: batas waktu negosiasi Capability (spec: 5 detik). Bila peer
+    // tidak pernah kirim Capability (protokol v1) dalam jendela ini, anggap
+    // fallback text-only dan beri tahu UI secara eksplisit — sebelumnya
+    // `peer_ft_capable` cuma diam di default `false` tanpa notifikasi apa pun
+    // ke user selama peer benar-benar tak pernah mengirim frame apapun.
+    let mut cap_deadline: Option<tokio::time::Instant> =
+        Some(tokio::time::Instant::now() + Duration::from_secs(5));
 
     'active: loop {
         tokio::select! {
@@ -272,7 +279,27 @@ where
                             let _ = write_frame(&mut wr, &ct[..n]).await;
                         }
                     }
-                    None => break 'active, // UI menutup room
+                    None => {
+                        // FT-AC-04: room ditutup lokal (UI drop sender). Bila ada
+                        // transfer aktif di arah manapun, beri tahu peer secara
+                        // eksplisit via TYPE_CANCEL — sebelumnya peer hanya dapat
+                        // sinyal generik PeerLeft dari TCP close, tanpa tahu itu
+                        // spesifik pembatalan transfer. Best-effort dengan timeout
+                        // singkat: tidak boleh menahan task selamanya bila socket
+                        // macet (mis. peer berhenti membaca).
+                        if ft_rx.is_some() || ft_tx_active {
+                            let cancel = [file_transfer::TYPE_CANCEL];
+                            let padded = crate::crypto::padding::pad(&cancel);
+                            let mut ct = vec![0u8; padded.len() + 16];
+                            if let Ok(n) = session.encrypt(&padded, &mut ct) {
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(2),
+                                    write_frame(&mut wr, &ct[..n]),
+                                ).await;
+                            }
+                        }
+                        break 'active; // UI menutup room
+                    }
                 }
             }
             res = read_frame(&mut rd, &mut buf) => {
@@ -298,6 +325,10 @@ where
                                         let _ = events.send(SessionEvent::Message(text));
                                     }
                                     TYPE_CAP => {
+                                        // FT-AC-08: Capability nyata diterima — timer negosiasi
+                                        // tak lagi relevan (baik peer capable maupun tidak,
+                                        // hasilnya sudah pasti dari frame ini, bukan tebakan timeout).
+                                        cap_deadline = None;
                                         let ft = serde_json::from_slice::<serde_json::Value>(&data[1..])
                                             .ok()
                                             .and_then(|v| {
@@ -387,6 +418,17 @@ where
                 ft_rx = None;
                 ft_deadline = None;
                 let _ = events.send(SessionEvent::FileError("Transfer melewati batas waktu.".into()));
+            }
+            _ = async {
+                match cap_deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                // FT-AC-08: 5 detik lewat tanpa Capability dari peer — anggap
+                // protokol v1 (fallback text-only) dan beri tahu UI eksplisit.
+                cap_deadline = None;
+                let _ = events.send(SessionEvent::PeerCapable { file_transfer: false });
             }
         }
     }
@@ -591,5 +633,99 @@ mod tests {
         drop(init_out_tx);
         let _ = resp.await;
         let _ = init.await;
+    }
+
+    /// FT-AC-04: bila room ditutup lokal (UI drop pengirim command) selagi
+    /// satu transfer masih aktif, peer harus dapat TYPE_CANCEL eksplisit —
+    /// bukan cuma sinyal generik PeerLeft dari TCP close. Sisi "initiator" di
+    /// test ini dikendalikan manual (bukan run_session) supaya tidak ada frame
+    /// susulan yang membuat race dengan penutupan channel di sisi responder.
+    #[tokio::test]
+    async fn leave_room_mid_receive_sends_explicit_cancel_to_peer() {
+        use crate::crypto::handshake::HandshakeSession;
+        use crate::identity::keypair::NoiseKey;
+
+        const HS_BUF: usize = 65535;
+
+        let server = NoiseKey::generate();
+        let client = NoiseKey::generate();
+        let server_sk = server.secret_bytes();
+        let server_pk = server.public_bytes();
+        let client_sk = client.secret_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Responder = sisi yang diuji, jalankan run_session sungguhan.
+        let (resp_out_tx, resp_out_rx) = mpsc::unbounded_channel::<SessionCmd>();
+        let (resp_ev_tx, mut resp_ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let resp = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            run_session(stream, Role::Responder, server_sk, None, resp_out_rx, resp_ev_tx).await
+        });
+
+        // "Initiator" palsu: handshake manual, lalu kirim FileHeader yang
+        // menjanjikan banyak chunk tapi TIDAK PERNAH mengirim chunk apa pun —
+        // membuat ft_rx responder tetap Some tanpa frame susulan yang bisa balapan
+        // dengan deteksi channel tertutup.
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut hs = HandshakeSession::new_initiator(&client_sk, &server_pk).unwrap();
+        let mut scratch = vec![0u8; HS_BUF];
+        let n = hs.write_message(&[], &mut scratch).unwrap();
+        write_frame(&mut stream, &scratch[..n]).await.unwrap();
+        let mut buf = vec![0u8; MAX_FRAME_LEN + 16];
+        let n = read_frame(&mut stream, &mut buf).await.unwrap();
+        hs.read_message(&buf[..n], &mut scratch).unwrap();
+        let mut sess = hs.into_transport().unwrap();
+
+        // Abaikan Capability frame yang dikirim responder segera setelah handshake.
+        let n = read_frame(&mut stream, &mut buf).await.unwrap();
+        let mut discard = vec![0u8; n];
+        sess.decrypt(&buf[..n], &mut discard).unwrap();
+
+        let header = file_transfer::FileHeader {
+            name: "stalled.bin".into(),
+            mime: "application/octet-stream".into(),
+            total_bytes: (file_transfer::CHUNK_SIZE as u64) * 5,
+            chunk_count: 5,
+            sha256: "0".repeat(64),
+        };
+        let fh_json = serde_json::to_vec(&header).unwrap();
+        let mut fh_frame = Vec::with_capacity(1 + fh_json.len());
+        fh_frame.push(file_transfer::TYPE_FH);
+        fh_frame.extend_from_slice(&fh_json);
+        let padded = crate::crypto::padding::pad(&fh_frame);
+        let mut ct = vec![0u8; padded.len() + 16];
+        let n = sess.encrypt(&padded, &mut ct).unwrap();
+        write_frame(&mut stream, &ct[..n]).await.unwrap();
+
+        // Tunggu responder proses FileHeader (ft_rx jadi Some).
+        loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::FileProgress { received: 0, .. }) => break,
+                Some(SessionEvent::FileError(e)) => panic!("header ditolak tak terduga: {e}"),
+                Some(_) => continue,
+                None => panic!("kanal event tertutup sebelum FileProgress"),
+            }
+        }
+
+        // Simulasikan leave_room(): drop pengirim command responder.
+        drop(resp_out_tx);
+
+        // Sisi "initiator" palsu harus menerima TYPE_CANCEL dalam waktu wajar.
+        let n = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut stream, &mut buf))
+            .await
+            .expect("timeout menunggu TYPE_CANCEL dari responder")
+            .unwrap();
+        let mut pt = vec![0u8; n];
+        let m = sess.decrypt(&buf[..n], &mut pt).unwrap();
+        let data = crate::crypto::padding::unpad(&pt[..m]).unwrap();
+        assert_eq!(
+            data[0],
+            file_transfer::TYPE_CANCEL,
+            "room ditutup lokal mid-transfer harus kirim TYPE_CANCEL eksplisit ke peer"
+        );
+
+        let _ = resp.await;
     }
 }

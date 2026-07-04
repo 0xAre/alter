@@ -23,6 +23,10 @@ pub(super) fn handle_main_key(
     if matches!(&app.file_transfer, FileTransferUiState::Received { .. }) {
         return handle_received_file_key(app, out_tx, key);
     }
+    // FT-AC-02: intercept [y/n] saat modal konfirmasi file besar (>100 MB) aktif.
+    if matches!(&app.file_transfer, FileTransferUiState::ConfirmLarge(..)) {
+        return handle_confirm_large_key(app, key);
+    }
 
     match app.mode {
         Mode::Browsing => {
@@ -119,6 +123,7 @@ pub(super) fn handle_main_key(
                 } else if app.room == RoomState::Open {
                     if matches!(&app.file_transfer,
                         FileTransferUiState::Prompting(..)
+                        | FileTransferUiState::ConfirmLarge(..)
                         | FileTransferUiState::Sending { .. }
                         | FileTransferUiState::Receiving { .. })
                     {
@@ -355,10 +360,16 @@ fn leave_room(
     out_tx: &mut Option<mpsc::UnboundedSender<SessionCmd>>,
     ev_rx: &mut Option<mpsc::UnboundedReceiver<SessionEvent>>,
 ) {
-    if let Some(h) = app.conn_task.take() {
-        h.abort();
-    }
+    // FT-AC-04: drop pengirim command dulu, JANGAN abort paksa. Session task
+    // akan notice channel tertutup di iterasi select! berikutnya dan, bila ada
+    // transfer aktif di arah manapun, kirim TYPE_CANCEL eksplisit ke peer
+    // sebelum benar-benar selesai (lihat run_session, cabang `None`).
+    // Sebelumnya h.abort() dipanggil duluan → task mati seketika, tidak pernah
+    // sempat kirim notifikasi apa pun; peer cuma dapat sinyal generik PeerLeft
+    // dari TCP close. JoinHandle di-drop (bukan di-abort) → task lama selesai
+    // sendiri di background, dibatasi timeout internal ~2 detik bila socket macet.
     *out_tx = None;
+    app.conn_task = None;
     *ev_rx = None;
     app.mode = Mode::Browsing;
     app.room = RoomState::None;
@@ -387,16 +398,26 @@ fn handle_send_file_key(app: &mut App, key: KeyEvent) {
                 Ok((header, data)) => {
                     let name = header.name.clone();
                     let total_bytes = header.total_bytes;
-                    app.file_transfer = FileTransferUiState::Prompting(header, data);
                     app.mode = Mode::InRoom;
                     app.send_file_buffer.clear();
-                    if total_bytes > INLINE_VIEW_LIMIT {
+                    if total_bytes > LARGE_FILE_WARN_LIMIT {
+                        // FT-AC-02: file > 100 MB tidak langsung dikirim — tahan
+                        // di modal konfirmasi eksplisit (warning, bukan hard block).
                         let mb = total_bytes / 1_048_576;
                         app.set_notif_warn(format!(
-                            "↑ '{name}' ({mb} MB) — peer hanya bisa simpan, tidak bisa lihat inline."
+                            "[!] '{name}' ({mb} MB) — file besar, konfirmasi diperlukan."
                         ));
+                        app.file_transfer = FileTransferUiState::ConfirmLarge(header, data);
                     } else {
-                        app.set_notif_info(format!("↑ '{name}' siap dikirim."));
+                        app.file_transfer = FileTransferUiState::Prompting(header, data);
+                        if total_bytes > INLINE_VIEW_LIMIT {
+                            let mb = total_bytes / 1_048_576;
+                            app.set_notif_warn(format!(
+                                "↑ '{name}' ({mb} MB) — peer hanya bisa simpan, tidak bisa lihat inline."
+                            ));
+                        } else {
+                            app.set_notif_info(format!("↑ '{name}' siap dikirim."));
+                        }
                     }
                 }
                 Err(msg) => app.set_notif_error(msg),
@@ -405,6 +426,33 @@ fn handle_send_file_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char(c) => app.send_file_buffer.push(c),
         _ => {}
     }
+}
+
+/// Handler key [Y/N/Esc] untuk modal konfirmasi file besar (FT-AC-02, >100 MB).
+/// [Y] lanjut ke `Prompting` (terkirim di tick berikutnya). [N]/[Esc] batal,
+/// buffer plaintext di-zeroize.
+fn handle_confirm_large_key(app: &mut App, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('y') | KeyCode::Char('Y') => {
+            if let FileTransferUiState::ConfirmLarge(header, data) =
+                std::mem::replace(&mut app.file_transfer, FileTransferUiState::None)
+            {
+                let name = header.name.clone();
+                app.file_transfer = FileTransferUiState::Prompting(header, data);
+                app.set_notif_info(format!("↑ '{name}' siap dikirim."));
+            }
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+            if let FileTransferUiState::ConfirmLarge(_, mut data) =
+                std::mem::replace(&mut app.file_transfer, FileTransferUiState::None)
+            {
+                data.zeroize();
+            }
+            app.set_notif_info("Pengiriman file dibatalkan.");
+        }
+        _ => {}
+    }
+    false
 }
 
 /// Handler key [S/L/T/Esc] untuk modal "file diterima".
@@ -472,9 +520,11 @@ fn handle_received_file_key(
     false
 }
 
-// Batas ukuran file pengirim: 4 GB hard limit (PRD edge case), 10 MB threshold untuk opsi [L].
+// Batas ukuran file pengirim: 4 GB hard limit (PRD edge case), 10 MB threshold untuk opsi [L],
+// 100 MB threshold untuk modal konfirmasi eksplisit (FT-AC-02 — warning, bukan hard block).
 const MAX_SEND_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const INLINE_VIEW_LIMIT: u64 = 10 * 1024 * 1024;
+const LARGE_FILE_WARN_LIMIT: u64 = 100 * 1024 * 1024;
 
 // UX: batas panjang input chat dan jumlah pesan per scroll step.
 const MAX_INPUT_LEN: usize = 512;
@@ -584,6 +634,14 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             if file_transfer {
                 app.messages.push(ChatLine::system(
                     "Peer mendukung file transfer. [Ctrl+F] untuk kirim.".into(),
+                ));
+            } else {
+                // FT-AC-08: notifikasi eksplisit dan proaktif — dipicu baik oleh
+                // Capability nyata yang tak menyertakan file_transfer, MAUPUN
+                // timeout negosiasi 5 detik di session task (peer protokol v1
+                // yang tak pernah kirim Capability sama sekali).
+                app.messages.push(ChatLine::system(
+                    "Peer tidak mendukung file transfer (protokol lama). [Ctrl+F] dinonaktifkan.".into(),
                 ));
             }
         }

@@ -48,6 +48,10 @@ pub(crate) enum FileTransferUiState {
     /// Header + byte data file; data sudah dibaca sekali di prepare_file_header
     /// untuk menghindari TOCTOU antara kalkulasi SHA-256 dan pengiriman aktual.
     Prompting(crate::session::file_transfer::FileHeader, Vec<u8>),
+    /// FT-AC-02: file > 100 MB menunggu konfirmasi eksplisit [Y/N] sebelum
+    /// benar-benar masuk ke `Prompting` (dan terkirim). Bukan hard block —
+    /// hanya warning yang menahan sampai user ack.
+    ConfirmLarge(crate::session::file_transfer::FileHeader, Vec<u8>),
     Receiving { name: String, total: u64, received: u64 },
     Sending   { name: String, total: u64, sent: u64 },
     /// Transfer selesai + SHA-256 verified. Menunggu pilihan user [S/L/T].

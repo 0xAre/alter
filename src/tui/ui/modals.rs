@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use super::theme::{ACCENT, DIM, ERROR, TEXT};
+use super::theme::{ACCENT, DIM, ERROR, TEXT, WARNING};
 use super::helpers::{centered_rect_abs, centered_rect_pct, format_fingerprint};
 use super::super::app::App;
 use super::super::types::{FileTransferUiState, RoomState};
@@ -222,6 +222,51 @@ pub(super) fn render_file_received_modal(f: &mut Frame, app: &App, area: Rect) {
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(ACCENT))
                     .title(" Transfer File "),
+            ),
+        popup,
+    );
+}
+
+/// FT-AC-02: modal konfirmasi eksplisit untuk file > 100 MB sebelum benar-benar
+/// dikirim. Bukan hard block — warning yang menahan sampai user ack [Y/N].
+pub(super) fn render_confirm_large_modal(f: &mut Frame, app: &App, area: Rect) {
+    let FileTransferUiState::ConfirmLarge(header, _) = &app.file_transfer else { return };
+
+    let mb = header.total_bytes as f64 / 1_048_576.0;
+    let popup = centered_rect_abs(64, 10, area);
+    f.render_widget(Clear, popup);
+
+    let lines = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            "FILE BESAR",
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  '{}' — {mb:.1} MB", header.name),
+            Style::default().fg(TEXT),
+        )),
+        Line::from(Span::styled(
+            "  File > 100 MB — transfer bisa memakan waktu lama, terutama via Tor.",
+            Style::default().fg(WARNING),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  [Y] Kirim tetap   [N] / [Esc] Batal",
+            Style::default().fg(ACCENT),
+        )),
+        Line::from(""),
+    ];
+
+    f.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Left)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(WARNING))
+                    .title(" Konfirmasi Kirim "),
             ),
         popup,
     );

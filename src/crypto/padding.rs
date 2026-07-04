@@ -39,6 +39,9 @@ pub fn pad(data: &[u8]) -> Vec<u8> {
 ///
 /// Error bila buffer terlalu pendek atau length prefix menunjuk di luar buffer.
 /// Pemanggil wajib treat error sebagai koneksi invalid (fail closed).
+/// `Result<_, ()>` sengaja: satu-satunya sinyal yang dibutuhkan pemanggil
+/// adalah "invalid, putus koneksi" — error type kaya tidak menambah nilai.
+#[allow(clippy::result_unit_err)]
 pub fn unpad(buf: &[u8]) -> Result<&[u8], ()> {
     if buf.len() < 2 {
         return Err(());

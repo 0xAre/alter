@@ -1,0 +1,50 @@
+[package]
+name = "alter-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.alter]
+path = ".."
+
+# Cegah crate ini tersapu ke workspace parent — target fuzz butuh flag
+# nightly-only (sanitizer coverage) yang tidak boleh bocor ke build normal.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "decode_invite"
+path = "fuzz_targets/decode_invite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deserialize_contacts"
+path = "fuzz_targets/deserialize_contacts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "padding_unpad"
+path = "fuzz_targets/padding_unpad.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pmstore_from_plaintext"
+path = "fuzz_targets/pmstore_from_plaintext.rs"
+test = false
+doc = false
+bench = false

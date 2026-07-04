@@ -13,8 +13,9 @@ use super::helpers::{
     footer_hint, format_fingerprint, format_fingerprint_short, render_footer, truncate_nick,
 };
 use super::modals::{
-    render_add_contact_modal, render_delete_confirm, render_file_received_modal,
-    render_invite_popup, render_rename_contact_modal, render_send_file_modal,
+    render_add_contact_modal, render_confirm_large_modal, render_delete_confirm,
+    render_file_received_modal, render_invite_popup, render_rename_contact_modal,
+    render_send_file_modal,
 };
 use super::super::app::App;
 use super::super::types::{FileTransferUiState, Mode, NotifLevel, RoomState, Who};
@@ -63,6 +64,9 @@ pub(super) fn render_main(f: &mut Frame, app: &App) {
     }
     if matches!(&app.file_transfer, FileTransferUiState::Received { .. }) {
         render_file_received_modal(f, app, area);
+    }
+    if matches!(&app.file_transfer, FileTransferUiState::ConfirmLarge(..)) {
+        render_confirm_large_modal(f, app, area);
     }
 }
 
@@ -510,6 +514,14 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
                 Span::styled(format!("  {spinner} "), Style::default().fg(ACCENT)),
                 Span::styled(format!("Menerima {name}  "), Style::default().fg(DIM)),
                 Span::styled(format!("{pct}%"), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            ])
+        }
+        FileTransferUiState::ConfirmLarge(header, _) => {
+            let mb = header.total_bytes / 1_048_576;
+            Line::from(vec![
+                Span::styled("  ⚠ ", Style::default().fg(WARNING).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("'{}' ({mb} MB) — kirim?  ", header.name), Style::default().fg(DIM)),
+                Span::styled("[Y] [N]", Style::default().fg(WARNING).add_modifier(Modifier::BOLD)),
             ])
         }
     };
