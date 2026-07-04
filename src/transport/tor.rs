@@ -73,7 +73,9 @@ pub fn register_client_auth_key_with(
             secret,
         )
         .map(|_| ())
-        .map_err(|e| Error::Tor(e.to_string()))
+        // L-03: jangan teruskan pesan mentah dari keystore arti — bisa memuat
+        // path filesystem internal (lokasi keystore).
+        .map_err(|_| Error::Tor("gagal mendaftarkan kunci client-auth Tor".into()))
 }
 
 impl TorContext {
@@ -84,11 +86,16 @@ impl TorContext {
             .storage()
             .cache_dir(CfgPath::new(cache_dir.to_string()))
             .state_dir(CfgPath::new(state_dir.to_string()));
-        let config = builder.build().map_err(|e| Error::Tor(e.to_string()))?;
+        // L-03: pesan generik — validasi config & bootstrap arti bisa memuat
+        // path absolut cache_dir/state_dir (mis. via fs-mistrust permission
+        // check) yang menyingkap lokasi/username di disk.
+        let config = builder
+            .build()
+            .map_err(|_| Error::Tor("konfigurasi Tor tidak valid".into()))?;
 
         TorClient::create_bootstrapped(config)
             .await
-            .map_err(|e| Error::Tor(e.to_string()))
+            .map_err(|_| Error::Tor("bootstrap Tor gagal".into()))
     }
 
     /// Bootstrap Tor, launch onion service, mulai accept loop.
@@ -126,7 +133,8 @@ impl TorContext {
         self.client
             .connect((onion_host.to_string(), port))
             .await
-            .map_err(|e| Error::Tor(e.to_string()))
+            // L-03: pesan generik, bukan detail internal arti-client.
+            .map_err(|_| Error::Tor("gagal terhubung via Tor".into()))
     }
 
     /// Tunggu stream masuk berikutnya dengan timeout.
@@ -171,8 +179,10 @@ impl TorContext {
             }
         }
 
+        // L-03: pesan generik — error launch bisa memuat path lock file
+        // (state_dir), sesuai komentar di atas soal IPT replay log.
         let (service, rend_stream) = launch_result
-            .map_err(|e| Error::Tor(e.to_string()))?
+            .map_err(|_| Error::Tor("gagal menjalankan onion service".into()))?
             .ok_or_else(|| Error::Tor("onion service disabled di config".into()))?;
 
         let onion_address = service
@@ -230,5 +240,8 @@ fn build_service_config(
         }
     }
 
-    svc_builder.build().map_err(|e| Error::Tor(e.to_string()))
+    // L-03: pesan generik, bukan detail validasi internal arti-client.
+    svc_builder
+        .build()
+        .map_err(|_| Error::Tor("konfigurasi onion service tidak valid".into()))
 }

@@ -34,8 +34,17 @@ jobs:
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
+    # rustsec/audit-check butuh checks:write untuk membuat check-run hasil audit;
+    # tanpa ini action gagal dengan "Resource not accessible by integration".
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # RUSTSEC-2023-0071 (Marvin Attack RSA timing): dep transitif arti-client
+          # via ssh-key-fork-arti, tidak dipakai ALTER untuk crypto E2E. Lihat
+          # .cargo/audit.toml untuk penjelasan lengkap.
+          ignore: RUSTSEC-2023-0071

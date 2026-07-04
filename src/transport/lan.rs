@@ -75,7 +75,8 @@ pub struct DiscoveredPeer {
 
 /// Buat daemon mDNS baru. Daemon harus tetap hidup selama advertise/browse aktif.
 pub fn new_daemon() -> Result<ServiceDaemon, Error> {
-    ServiceDaemon::new().map_err(|e| Error::Mdns(e.to_string()))
+    // L-03: pesan generik — hindari meneruskan detail internal mdns-sd.
+    ServiceDaemon::new().map_err(|_| Error::Mdns("gagal membuat daemon mDNS".into()))
 }
 
 /// Iklankan kehadiran kita di LAN pada `port`, membawa `fingerprint` di TXT.
@@ -94,10 +95,11 @@ pub fn advertise(daemon: &ServiceDaemon, fingerprint: &str, port: u16) -> Result
     // initiator bisa salah pilih dan kena "connection refused". Dengan menyetel
     // alamat eksplisit, peer (bahkan versi lama) hanya menerima IP yang dapat
     // di-route. Fallback ke auto-detect bila enumerasi gagal/kosong.
+    // L-03: pesan generik untuk kedua jalur ServiceInfo::new (bukan detail lib).
     let ips = local_lan_ips();
     let info = if ips.is_empty() {
         ServiceInfo::new(SERVICE_TYPE, &instance, &host, "", port, &props[..])
-            .map_err(|e| Error::Mdns(e.to_string()))?
+            .map_err(|_| Error::Mdns("konfigurasi layanan mDNS tidak valid".into()))?
             .enable_addr_auto()
     } else {
         let ip_csv = ips
@@ -106,11 +108,11 @@ pub fn advertise(daemon: &ServiceDaemon, fingerprint: &str, port: u16) -> Result
             .collect::<Vec<_>>()
             .join(",");
         ServiceInfo::new(SERVICE_TYPE, &instance, &host, ip_csv.as_str(), port, &props[..])
-            .map_err(|e| Error::Mdns(e.to_string()))?
+            .map_err(|_| Error::Mdns("konfigurasi layanan mDNS tidak valid".into()))?
     };
     daemon
         .register(info)
-        .map_err(|e| Error::Mdns(e.to_string()))
+        .map_err(|_| Error::Mdns("gagal mendaftarkan layanan mDNS".into()))
 }
 
 /// Mulai browsing. Setiap peer yang ter-resolve dikirim ke `tx`.
@@ -118,9 +120,10 @@ pub fn advertise(daemon: &ServiceDaemon, fingerprint: &str, port: u16) -> Result
 /// Browsing dijalankan di thread tersendiri (receiver mDNS bersifat blocking),
 /// supaya tidak memblokir runtime async. Thread berhenti saat `tx` ditutup.
 pub fn spawn_browse(daemon: &ServiceDaemon, tx: UnboundedSender<DiscoveredPeer>) -> Result<(), Error> {
+    // L-03: pesan generik, bukan detail internal mdns-sd.
     let receiver = daemon
         .browse(SERVICE_TYPE)
-        .map_err(|e| Error::Mdns(e.to_string()))?;
+        .map_err(|_| Error::Mdns("gagal memulai pencarian mDNS".into()))?;
 
     std::thread::spawn(move || {
         while let Ok(event) = receiver.recv() {

@@ -176,12 +176,19 @@ Opsi:
   --lan                   Aktifkan LAN discovery (mDNS). Default OFF (opt-in) —
                           tanpa ini identitas TIDAK disiarkan ke LAN (hanya Tor)
   --offline               Matikan Tor (LAN murni; tak butuh internet; implikasikan --lan)
-  --process-name <name>   Set nama proses di ps/Task Manager (SEC-09)
+  --process-name <name>   Ubah nama proses terlihat (SEC-09). CATATAN: hanya
+                          mengubah comm/thread-name (Linux/macOS) atau judul
+                          konsol (Windows) — `ps aux`/`/proc/<pid>/cmdline`
+                          (Linux) dan kolom Task Manager (Windows) TETAP
+                          menampilkan baris perintah asli, termasuk flag ini
   -h, --help              Tampilkan bantuan ini
 
 Default: ONLINE via Tor saja (LAN opt-in — pakai --lan untuk discovery lokal).
 Tor bootstrap di latar belakang — TUI langsung jalan, badge berubah saat siap.
-Passphrase id dibaca dari env ALTER_PASSPHRASE."
+Passphrase id dibaca dari env ALTER_PASSPHRASE (dihapus dari environment
+proses ini segera setelah dibaca). Peringatan: passphrase via env var tetap
+bisa terbaca proses lain lewat /proc/<pid>/environ dan terwariskan ke child
+process — pakai hanya untuk automasi tepercaya, bukan mesin bersama."
         .to_string()
 }
 
@@ -237,6 +244,11 @@ fn read_passphrase(prompt: &str) -> Result<Zeroizing<String>, Error> {
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
     if let Ok(p) = std::env::var("ALTER_PASSPHRASE") {
+        // L-02: hapus segera dari environment proses ini agar tidak terus
+        // terwariskan ke child process yang di-spawn setelahnya. Tidak
+        // menghapus dari /proc/<pid>/environ milik proses SAAT INI (kernel
+        // menyimpan snapshot awal) — itu batasan platform, bukan bug di sini.
+        std::env::remove_var("ALTER_PASSPHRASE");
         return Ok(Zeroizing::new(p));
     }
 

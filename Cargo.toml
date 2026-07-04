@@ -59,6 +59,9 @@ base64 = "0.22.1"
 # KDF untuk enkripsi file kontak (key diturunkan dari identity)
 blake2 = "0.10"
 
+# L-06: HKDF baku (bukan raw-hash concat) untuk turunan key file kontak.
+hkdf = "0.12"
+
 # Clipboard lintas platform (salin invite dengan tombol 'c')
 arboard = "3"
 

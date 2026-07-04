@@ -111,6 +111,11 @@ pub struct App {
     pub show_invite: bool,
     pub conn_task: Option<tokio::task::JoinHandle<()>>,
     pub contacts_key: Option<[u8; 32]>,
+    /// L-06: KDF lama (raw-hash), dipakai HANYA sebagai fallback baca file
+    /// kontak yang ditulis sebelum migrasi ke HKDF. `load_contacts_into`
+    /// mencoba `contacts_key` (HKDF baru) dulu; bila gagal, coba ini; bila
+    /// berhasil, re-save otomatis menulis ulang dengan key baru.
+    pub contacts_key_legacy: Option<[u8; 32]>,
     pub pending_delete: Option<usize>,
     pub show_onboard_after_init: bool,
     pub obfs4_status: Obfs4Status,
@@ -241,6 +246,7 @@ impl App {
             show_invite: false,
             conn_task: None,
             contacts_key: None,
+            contacts_key_legacy: None,
             pending_delete: None,
             show_onboard_after_init: false,
             obfs4_status: crate::transport::obfs4::detect(),

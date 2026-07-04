@@ -16,7 +16,14 @@ pub(super) fn contacts_file_path(vault_path: &Path) -> PathBuf {
 pub(super) fn load_contacts_into(app: &mut App) {
     let Some(key) = app.contacts_key else { return };
     let path = contacts_file_path(&app.vault_path);
-    if let Ok(disk) = contacts::load_contacts(&path, &key) {
+    // L-06: coba key HKDF baru dulu; kalau gagal (file lama pra-migrasi),
+    // fallback ke key KDF lama. `persist_contacts` di akhir menulis ulang
+    // dengan key baru bila apa pun berhasil dimuat — migrasi transparan.
+    let disk = contacts::load_contacts(&path, &key).ok().or_else(|| {
+        app.contacts_key_legacy
+            .and_then(|legacy| contacts::load_contacts(&path, &legacy).ok())
+    });
+    if let Some(disk) = disk {
         let mut merged = disk;
         for c in std::mem::take(&mut app.contacts) {
             if !merged.iter().any(|d| d.ed25519_pub == c.ed25519_pub) {

@@ -207,7 +207,10 @@ pub fn read_vault_raw(path: &std::path::Path) -> Result<Vec<u8>, Error> {
 }
 
 /// Set izin file ke 0600 (Unix). No-op di platform lain.
-fn set_owner_only(path: &std::path::Path) {
+///
+/// `pub(crate)`: dipakai ulang oleh `contacts` module (L-06) supaya file
+/// kontak mendapat perlakuan atomic-write + permission sama seperti vault.
+pub(crate) fn set_owner_only(path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

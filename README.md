@@ -185,6 +185,7 @@ alter id              Cetak invite code lalu keluar
   --name <nickname>   Nickname untuk --add
   --listen <port>     Force responder di port ini (untuk testing)
   --dial <ip:port>    Force dial langsung (untuk testing)
+  --process-name <n>  Ubah nama proses terlihat (lihat batasan di bawah)
   -h, --help          Tampilkan bantuan
 ```
 
@@ -192,6 +193,17 @@ Passphrase via environment (untuk skrip/automasi):
 ```bash
 ALTER_PASSPHRASE="passphraseku" alter id
 ```
+> ⚠️ Dihapus dari environment proses ini segera setelah dibaca, tapi tetap
+> bisa terbaca proses lain via `/proc/<pid>/environ` dan terwariskan ke child
+> process selama proses berjalan. Pakai hanya di mesin/skrip tepercaya.
+
+**Batasan `--process-name`:** hanya mengubah nama yang terlihat di `top`/
+`htop`/Activity Monitor (Linux: `comm` via `prctl`; macOS: thread name) atau
+judul jendela konsol (Windows). **Tidak** menimpa `/proc/<pid>/cmdline` —
+`ps aux`/`ps -ef` tetap menampilkan baris perintah asli termasuk flag ini
+sendiri — dan **tidak** mengubah nama image di kolom Task Manager Windows.
+Jangan mengandalkan fitur ini untuk bersembunyi dari `ps`/Task Manager pihak
+lain di mesin yang sama.
 
 </details>
 

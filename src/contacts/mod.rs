@@ -15,10 +15,12 @@ use chacha20poly1305::{
     aead::{Aead, AeadCore, KeyInit},
     ChaCha20Poly1305, Key, Nonce,
 };
+use hkdf::Hkdf;
 use rand::rngs::OsRng;
 
 use crate::error::Error;
 use crate::identity::keypair::KeyBundle;
+use crate::identity::vault::set_owner_only;
 
 const KDF_CLIENT_AUTH: &[u8] = b"alter-tor-client-auth-v1";
 const KDF_CONTACTS_KEY: &[u8] = b"alter-contacts-key-v1";
@@ -63,6 +65,19 @@ pub fn derive_tor_client_auth_pub(bundle: &KeyBundle) -> [u8; 32] {
 }
 
 /// Bagian privat dari client auth keypair (untuk injeksi ke arti keystore).
+///
+/// L-06 (assessed, sengaja TIDAK diubah ke HKDF): pola raw-hash
+/// `BLAKE2s(secret‖label)` di sini SUDAH aman dari length-extension — tidak
+/// seperti SHA-256/MD-construction klasik, finalisasi BLAKE2 memakai flag
+/// blok-terakhir yang berbeda dari kompresi antar-blok, sehingga konstruksi
+/// concat-lalu-hash ini tidak punya celah length-extension yang biasanya jadi
+/// alasan memakai HMAC/HKDF (audit sendiri mengonfirmasi ini). Public key hasil
+/// derivasi ini DIBAGIKAN ke kontak (untuk restricted discovery Tor) dan
+/// disimpan di authorized_keys milik PEER — mengubah KDF di sini akan mengubah
+/// pubkey kita untuk SEMUA kontak lama sekaligus, memutus otorisasi mereka
+/// tanpa cara migrasi otomatis (beda dengan key file kontak lokal di bawah,
+/// yang murni lokal dan bisa di-fallback). Risiko regresi fungsional nyata >
+/// manfaat kriptografis marjinal untuk kasus ini.
 pub fn derive_tor_client_auth_secret_seed(bundle: &KeyBundle) -> [u8; 32] {
     let mut h = Blake2s256::new();
     h.update(bundle.identity.secret_bytes());
@@ -137,7 +152,27 @@ pub fn decode_invite(code: &str) -> Result<DecodedInvite, Error> {
 
 const C_NONCE_LEN: usize = 12;
 
+/// L-06: key file kontak murni lokal (tak pernah dibagikan ke peer) — HKDF
+/// baku menggantikan raw-hash lama. Aman diubah karena hanya memengaruhi
+/// dekripsi file cache lokal; lihat `derive_contacts_key_legacy` untuk fallback.
+///
+/// Pakai HKDF-SHA256 (bukan Blake2s256 — tipe `Blake2s256` dari crate `blake2`
+/// pakai buffer variable-length yang tak kompatibel dengan trait bound `hkdf`;
+/// SHA-256 adalah instansiasi HKDF paling standar & `sha2` sudah dependency
+/// langsung proyek ini untuk integritas file/FT-01).
 pub fn derive_contacts_key(bundle: &KeyBundle) -> [u8; 32] {
+    let hk = Hkdf::<sha2::Sha256>::new(None, bundle.identity.secret_bytes());
+    let mut out = [0u8; 32];
+    hk.expand(KDF_CONTACTS_KEY, &mut out)
+        .expect("panjang output 32 byte selalu valid untuk HKDF-SHA256");
+    out
+}
+
+/// KDF lama (raw-hash, pra-L-06) — dipertahankan HANYA untuk membaca file
+/// kontak yang ditulis sebelum migrasi ke HKDF. `load_contacts_into` mencoba
+/// `derive_contacts_key` dulu; bila gagal, coba ini; sekali berhasil, file
+/// otomatis ditulis ulang dengan key baru pada save berikutnya.
+pub fn derive_contacts_key_legacy(bundle: &KeyBundle) -> [u8; 32] {
     let mut h = Blake2s256::new();
     h.update(bundle.identity.secret_bytes());
     h.update(KDF_CONTACTS_KEY);
@@ -230,6 +265,9 @@ fn deserialize_contacts(s: &str) -> Vec<Contact> {
     out
 }
 
+/// L-06: tulis atomik (temp+rename) + izin 0600 (Unix) — sama semantik
+/// `write_vault_v3`, supaya file kontak tak pernah terlihat setengah-tertulis
+/// dan tak world-readable di multi-user Unix.
 pub fn save_contacts(path: &Path, contacts: &[Contact], key: &[u8; 32]) -> Result<(), Error> {
     let plaintext = serialize_contacts(contacts);
     let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
@@ -240,7 +278,23 @@ pub fn save_contacts(path: &Path, contacts: &[Contact], key: &[u8; 32]) -> Resul
     let mut out = Vec::with_capacity(C_NONCE_LEN + ct.len());
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
-    std::fs::write(path, out).map_err(Error::Io)
+
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("id-contacts");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
+    std::fs::write(&tmp, &out).map_err(Error::Io)?;
+    set_owner_only(&tmp);
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => {
+            set_owner_only(path);
+            Ok(())
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, &out).map_err(Error::Io)?;
+            set_owner_only(path);
+            Ok(())
+        }
+    }
 }
 
 pub fn load_contacts(path: &Path, key: &[u8; 32]) -> Result<Vec<Contact>, Error> {
@@ -403,6 +457,40 @@ mod tests {
         let res = load_contacts(&path, &[2u8; 32]);
         std::fs::remove_file(&path).ok();
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn l06_new_kdf_differs_from_legacy_and_cross_decrypt_fails() {
+        // L-06: kunci HKDF baru harus BEDA dari kunci raw-hash lama (kalau
+        // sama, migrasi fallback jadi tak berarti apa-apa — bukti bahwa
+        // algoritma benar-benar berubah, bukan cuma rename fungsi).
+        let bundle = dummy_bundle();
+        let new_key = derive_contacts_key(&bundle);
+        let legacy_key = derive_contacts_key_legacy(&bundle);
+        assert_ne!(new_key, legacy_key, "KDF baru harus menghasilkan key berbeda dari KDF lama");
+
+        // File yang dienkripsi dengan key LAMA tidak boleh terbaca dengan key
+        // BARU secara langsung — inilah alasan load_contacts_into perlu
+        // fallback eksplisit ke derive_contacts_key_legacy saat membaca file
+        // pra-migrasi.
+        let contacts = vec![Contact {
+            nickname: "Legacy".into(),
+            ed25519_pub: [1u8; 32],
+            noise_pub: [2u8; 32],
+            onion: None,
+            tor_client_auth_pub: None,
+        }];
+        let mut path = std::env::temp_dir();
+        path.push(format!("alter-test-l06-migration-{}", std::process::id()));
+
+        save_contacts(&path, &contacts, &legacy_key).unwrap();
+        let fails_with_new_key = load_contacts(&path, &new_key).is_err();
+        let succeeds_with_legacy_key = load_contacts(&path, &legacy_key).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        assert!(fails_with_new_key, "key baru TIDAK boleh bisa baca file yang dienkripsi key lama");
+        assert_eq!(succeeds_with_legacy_key.len(), 1);
+        assert_eq!(succeeds_with_legacy_key[0].nickname, "Legacy");
     }
 
     #[test]

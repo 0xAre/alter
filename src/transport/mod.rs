@@ -25,6 +25,39 @@ use tor::TorContext;
 
 const LAN_AUTO_TIMEOUT: Duration = Duration::from_secs(3);
 
+// NET-6: jendela tunggu byte pertama sebelum melepas koneksi & lanjut accept()
+// lagi. Attacker yang connect lalu diam (silent-hold, "koneksi pertama
+// menang") tidak lagi memonopoli slot responder selamanya — koneksi yang diam
+// melebihi jendela ini dibuang, accept() diulang untuk menerima peer berikutnya.
+const ACCEPT_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Terima koneksi TCP berulang sampai satu koneksi menunjukkan tanda hidup
+/// (byte pertama tiba, atau ditutup) dalam `ACCEPT_IDLE_TIMEOUT` — mitigasi
+/// NET-6. Koneksi yang connect lalu diam total dibuang tanpa diserahkan ke
+/// pemanggil, supaya peer sah berikutnya tetap bisa diterima.
+async fn accept_live(listener: &TcpListener) -> Result<TcpStream, Error> {
+    accept_live_with_timeout(listener, ACCEPT_IDLE_TIMEOUT).await
+}
+
+/// Parameterized by timeout supaya bisa diuji cepat (lihat `#[cfg(test)]`)
+/// tanpa menunggu `ACCEPT_IDLE_TIMEOUT` (10 dtk) sungguhan.
+async fn accept_live_with_timeout(
+    listener: &TcpListener,
+    idle_timeout: Duration,
+) -> Result<TcpStream, Error> {
+    loop {
+        let (stream, _peer) = listener.accept().await?;
+        let mut probe = [0u8; 1];
+        match tokio::time::timeout(idle_timeout, stream.peek(&mut probe)).await {
+            // Ada data, EOF, atau error socket — bukan "diam" — serahkan ke
+            // pemanggil (handshake Noise yang akan verifikasi/fail-closed).
+            Ok(_) => return Ok(stream),
+            // Timeout: koneksi diam melebihi jendela — buang, accept() lagi.
+            Err(_) => continue,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Initiator,
@@ -186,9 +219,14 @@ async fn try_lan(
         match lan {
             LanMode::Dial(addr) => TcpStream::connect(addr).await.map_err(Error::Io),
             LanMode::Listen(port) => {
-                let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-                let (s, _) = listener.accept().await?;
-                Ok(s)
+                // NET-6: samakan dengan lan_auto — bind ke IP LAN spesifik
+                // bila diketahui, bukan 0.0.0.0 yang mengekspos semua
+                // interface (termasuk VPN/publik). Fallback 0.0.0.0.
+                let listener = match lan::local_lan_ips().first() {
+                    Some(ip) => TcpListener::bind((*ip, port)).await?,
+                    None => TcpListener::bind(("0.0.0.0", port)).await?,
+                };
+                accept_live(&listener).await
             }
             LanMode::Auto => lan_auto(role, my_fp, target_fp).await,
             LanMode::Off => Err(Error::ConnectionClosed),
@@ -215,7 +253,8 @@ async fn lan_auto(role: Role, my_fp: &str, target_fp: &str) -> Result<TcpStream,
             };
             let port = listener.local_addr()?.port();
             lan::advertise(&daemon, my_fp, port)?;
-            let (stream, _peer) = listener.accept().await?;
+            // NET-6: loop-accept-until-live, bukan accept() tunggal.
+            let stream = accept_live(&listener).await?;
             let _ = daemon.shutdown();
             Ok(stream)
         }
@@ -246,5 +285,66 @@ async fn lan_auto(role: Role, my_fp: &str, target_fp: &str) -> Result<TcpStream,
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NET-6: koneksi yang connect lalu diam melebihi jendela idle harus
+    /// dibuang oleh `accept_live`, dan loop lanjut menerima koneksi
+    /// berikutnya yang benar-benar mengirim data — bukan macet di koneksi
+    /// pertama yang diam ("koneksi pertama menang").
+    #[tokio::test]
+    async fn accept_live_drops_silent_connection_and_accepts_next() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let idle_timeout = Duration::from_millis(50);
+
+        let accept_task =
+            tokio::spawn(async move { accept_live_with_timeout(&listener, idle_timeout).await });
+
+        // Koneksi 1: connect lalu diam total (silent-hold attacker).
+        let _silent = TcpStream::connect(addr).await.unwrap();
+
+        // Koneksi 2: connect lalu langsung kirim data (peer sah).
+        let mut live = TcpStream::connect(addr).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut live, b"hello").await.unwrap();
+
+        let mut accepted = tokio::time::timeout(Duration::from_secs(5), accept_task)
+            .await
+            .expect("accept_live tidak boleh macet menunggu koneksi diam")
+            .unwrap()
+            .expect("harus berhasil menerima koneksi kedua yang hidup");
+
+        // Verifikasi stream yang diserahkan adalah koneksi KEDUA (yang mengirim
+        // data "hello"), bukan koneksi pertama yang diam.
+        let mut buf = [0u8; 5];
+        tokio::io::AsyncReadExt::read_exact(&mut accepted, &mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello");
+    }
+
+    /// Koneksi yang langsung ditutup (EOF, bukan diam) harus tetap diserahkan
+    /// segera — EOF bukan "silent-hold", handshake di layer atas yang akan
+    /// menangani (fail-closed) tanpa perlu menunggu idle_timeout penuh.
+    #[tokio::test]
+    async fn accept_live_hands_off_immediately_closed_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let idle_timeout = Duration::from_secs(10); // sengaja panjang
+
+        let accept_task =
+            tokio::spawn(async move { accept_live_with_timeout(&listener, idle_timeout).await });
+
+        let stream = TcpStream::connect(addr).await.unwrap();
+        drop(stream); // tutup langsung tanpa kirim data → EOF di sisi responder
+
+        // Harus selesai JAUH lebih cepat dari idle_timeout (10s) karena EOF
+        // terdeteksi via peek(), bukan lewat timeout.
+        let result = tokio::time::timeout(Duration::from_secs(2), accept_task)
+            .await
+            .expect("EOF harus diserahkan segera, bukan menunggu idle_timeout");
+        assert!(result.unwrap().is_ok());
     }
 }

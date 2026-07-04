@@ -95,6 +95,8 @@ pub(super) fn apply_unlock_result(app: &mut App, computed: UnlockComputed) {
         UnlockComputed::AlterMode(bundle) => {
             app.pass_input.zeroize();
             app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
+            // L-06: simpan juga key KDF lama untuk fallback baca file kontak pra-migrasi.
+            app.contacts_key_legacy = Some(contacts::derive_contacts_key_legacy(&bundle));
             app.keys = Some(build_self_keys(&bundle, None));
             app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
             refresh_invite(app);
@@ -232,6 +234,8 @@ fn create_vault_v3(app: &mut App) -> Result<(), crate::error::Error> {
     )?;
     vault::write_vault_v3(&app.vault_path, &v3)?;
     app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
+    // L-06: simpan juga key KDF lama untuk fallback baca file kontak pra-migrasi.
+    app.contacts_key_legacy = Some(contacts::derive_contacts_key_legacy(&bundle));
     app.keys = Some(build_self_keys(&bundle, None));
     app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
     refresh_invite(app);
@@ -312,6 +316,8 @@ pub(super) fn do_migrate(app: &mut App) {
 
     // Setup ALTER mode
     app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
+    // L-06: simpan juga key KDF lama untuk fallback baca file kontak pra-migrasi.
+    app.contacts_key_legacy = Some(contacts::derive_contacts_key_legacy(&bundle));
     app.keys = Some(build_self_keys(&bundle, None));
     app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
     refresh_invite(app);

@@ -15,6 +15,17 @@ pub const BLOCK: usize = 256;
 /// Overhead maksimum: BLOCK − 1 byte (worst case saat data.len() % BLOCK == 0
 /// dan 2 header byte mendorong ke blok berikutnya).
 pub fn pad(data: &[u8]) -> Vec<u8> {
+    // L-01: length-prefix di bawah cuma 2 byte (u16). Tanpa guard ini,
+    // data.len() > 65535 akan ter-truncate diam-diam saat cast — fail-closed
+    // sesuai prinsip proyek: panic eksplisit lebih baik daripada korupsi
+    // pesan yang senyap. Semua pemanggil saat ini membatasi input ≤ 60 KB
+    // (chunk file) atau ditolak oleh write_frame (>64 KB) sebelum sampai sini.
+    assert!(
+        data.len() <= u16::MAX as usize,
+        "padding::pad: data {} byte melebihi batas u16 length-prefix ({} byte)",
+        data.len(),
+        u16::MAX
+    );
     let needed = 2 + data.len(); // 2 byte untuk u16 length prefix
     let padded_len = needed.div_ceil(BLOCK) * BLOCK;
     let mut buf = vec![0u8; padded_len];
@@ -106,6 +117,14 @@ mod tests {
         // u16 LE = 0, sisa nol → data kosong valid
         let buf = [0u8; BLOCK];
         assert_eq!(unpad(&buf).unwrap(), &[] as &[u8]);
+    }
+
+    #[test]
+    #[should_panic(expected = "melebihi batas u16")]
+    fn pad_rejects_oversized_input() {
+        // L-01: data > u16::MAX harus panic (fail-closed), bukan truncate diam-diam.
+        let msg = vec![0u8; u16::MAX as usize + 1];
+        let _ = pad(&msg);
     }
 
     #[test]

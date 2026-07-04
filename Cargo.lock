@@ -73,6 +73,7 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "hex",
+ "hkdf",
  "if-addrs",
  "image",
  "infer",

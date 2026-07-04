@@ -384,7 +384,13 @@ fn handle_key(
         return true;
     }
 
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('X') {
+    // L-04: terima 'x'/'X' tanpa mensyaratkan SHIFT eksplisit — sebagian
+    // terminal melaporkan Ctrl+Shift+X sebagai Char('x') lowercase + modifier
+    // CONTROL+SHIFT, bukan Char('X') uppercase; hanya mencocokkan huruf besar
+    // membuat hotkey panic gagal diam-diam di terminal semacam itu.
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('x') | KeyCode::Char('X'))
+    {
         return handle_panic_hotkey(app);
     }
 
