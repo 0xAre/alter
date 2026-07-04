@@ -211,7 +211,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.5.6
+## Status — v0.5.7
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -228,6 +228,17 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.5.7** — Fix: "LINKING" Tor Terlihat Macet Tanpa Progres
+- Bootstrap TorClient + launch onion service normalnya butuh 30-60 detik (proses
+  jaringan Tor asli, bukan komputasi lokal) — tapi UI cuma tampilkan teks statis
+  "Sedang LINKING…" tanpa indikasi progres, jadi di jaringan lambat/dibatasi
+  terlihat identik dengan aplikasi macet
+- Pill status dan popup invite sekarang tampilkan elapsed time berjalan
+  (`LINKING 47s`); popup juga munculkan hint setelah 75 detik untuk cek koneksi
+  internet, firewall/antivirus yang mungkin blokir Tor, dan jam sistem (Tor
+  menolak konsensus bila clock skew) — murni transparansi, tidak mengubah cara
+  bootstrap Tor bekerja
 
 **v0.5.6** — Fix: Layar "Buat Identitas Baru" Membingungkan (terkesan stuck)
 - Bukan bug hang (KDF sudah non-blocking sejak v0.5.5) — ini masalah kejelasan UI:
