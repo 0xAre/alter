@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use super::theme::{ACCENT, DIM, ERROR, LOGO, SPINNER, SPINNER_LEN, TEXT, WARNING};
+use super::theme::{ACCENT, DIM, ERROR, LOGO, SPINNER, SPINNER_LEN, SUCCESS, TEXT, WARNING};
 use super::helpers::{centered_rect_abs, d, k, render_footer};
 use super::super::app::App;
 use super::super::types::{CreatePhase, Screen};
@@ -49,7 +49,8 @@ pub(super) fn render_auth(f: &mut Frame, app: &App) {
 
     // Logo (6) + subtitle (1) + gap (1) + vault label (1) + gap (1)
     // + passphrase field(s) + gap + error/hint = ~14-16 baris
-    let card_h = if creating { 17 } else { 15 };
+    // Create: tambah baris indikator langkah + status per-field + instruksi.
+    let card_h = if creating { 22 } else { 15 };
     let card = centered_rect_abs(52, card_h, area);
 
     let mut lines = render_logo_lines();
@@ -66,23 +67,27 @@ pub(super) fn render_auth(f: &mut Frame, app: &App) {
     lines.push(Line::from(""));
 
     if creating {
-        // M6: 4-fase create — tampilkan field sesuai fase aktif
+        // M6: 4-fase create diisi BERURUTAN (bukan 4 field bebas isi). Alur
+        // strictly sequential, jadi nomor langkah & status tiap field bisa
+        // diturunkan dari `create_phase` saja — tak perlu state tambahan.
         use CreatePhase::*;
-        let (alter_active, confirm_active, pm_active, pm_confirm_active) = match app.create_phase {
-            AlterPass    => (true,  false, false, false),
-            AlterConfirm => (false, true,  false, false),
-            PmPass       => (false, false, true,  false),
-            PmConfirm    => (false, false, false, true),
+        let step_no = match app.create_phase {
+            AlterPass => 1, AlterConfirm => 2, PmPass => 3, PmConfirm => 4,
         };
+        lines.push(Line::from(Span::styled(
+            format!("Langkah {step_no} dari 4"),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(""));
         // Fase 1 & 2: ALTER passphrase
         lines.push(Line::from(Span::styled("— passphrase ALTER (rahasia) —", Style::default().fg(DIM))));
-        lines.push(field_line("Passphrase  ", app.pass_input.len(), alter_active));
-        lines.push(field_line("Konfirmasi  ", app.pass_confirm.len(), confirm_active));
+        lines.push(create_field("Passphrase", app.pass_input.len(), field_state(step_no, 1)));
+        lines.push(create_field("Konfirmasi", app.pass_confirm.len(), field_state(step_no, 2)));
         lines.push(Line::from(""));
         // Fase 3 & 4: PM passphrase
         lines.push(Line::from(Span::styled("— passphrase Password Manager (decoy) —", Style::default().fg(DIM))));
-        lines.push(field_line("Passphrase  ", app.pm_pass_input.len(), pm_active));
-        lines.push(field_line("Konfirmasi  ", app.pm_pass_confirm.len(), pm_confirm_active));
+        lines.push(create_field("Passphrase", app.pm_pass_input.len(), field_state(step_no, 3)));
+        lines.push(create_field("Konfirmasi", app.pm_pass_confirm.len(), field_state(step_no, 4)));
     } else {
         lines.push(Line::from(Span::styled(
             "Passphrase",
@@ -101,10 +106,16 @@ pub(super) fn render_auth(f: &mut Frame, app: &App) {
             Style::default().fg(ERROR),
         )));
     } else if creating {
-        lines.push(Line::from(Span::styled(
-            "Dua passphrase untuk dua mode: ALTER + Password Manager.",
-            Style::default().fg(DIM),
-        )));
+        // Instruksi spesifik per-langkah — user tahu persis apa yang harus
+        // diketik sekarang, bukan sekadar melihat 4 field statis.
+        use CreatePhase::*;
+        let instr = match app.create_phase {
+            AlterPass    => "Ketik passphrase ALTER (rahasia utama) → Enter.",
+            AlterConfirm => "Ketik ulang passphrase ALTER untuk konfirmasi → Enter.",
+            PmPass       => "Ketik passphrase Password Manager (decoy), harus beda → Enter.",
+            PmConfirm    => "Ketik ulang passphrase decoy untuk konfirmasi → Enter.",
+        };
+        lines.push(Line::from(Span::styled(instr, Style::default().fg(DIM))));
     }
 
     f.render_widget(
@@ -120,18 +131,49 @@ pub(super) fn render_auth(f: &mut Frame, app: &App) {
     render_footer(f, area, hint_line);
 }
 
-pub(super) fn field_line(label: &str, len: usize, active: bool) -> Line<'static> {
-    let dots: String = "•".repeat(len);
-    let cursor = if active { "▏" } else { "" };
-    let value_style = if active {
-        Style::default().fg(TEXT)
-    } else {
-        Style::default().fg(DIM)
-    };
-    Line::from(vec![
-        Span::styled(label.to_string(), Style::default().fg(DIM)),
-        Span::styled(format!("{dots}{cursor}"), value_style),
-    ])
+/// Status visual satu field pada alur create berurutan.
+enum FieldState {
+    Done,    // langkah sudah dilewati
+    Active,  // langkah yang sedang diisi sekarang
+    Pending, // langkah yang belum tercapai
+}
+
+/// Turunkan status field ke-`field` (1..=4) dari langkah aktif `current`.
+fn field_state(current: u8, field: u8) -> FieldState {
+    use std::cmp::Ordering::*;
+    match field.cmp(&current) {
+        Less => FieldState::Done,
+        Equal => FieldState::Active,
+        Greater => FieldState::Pending,
+    }
+}
+
+/// Satu baris field pada layar create dengan penanda status yang jelas:
+/// `✓` (selesai), `▸` (aktif, disorot), atau redup (belum). Field selesai
+/// SENGAJA tidak menampilkan titik/panjang passphrase (kurangi shoulder-surf);
+/// hanya field aktif yang menampilkan titik + kursor sebagai umpan balik ketik.
+fn create_field(label: &str, len: usize, state: FieldState) -> Line<'static> {
+    match state {
+        FieldState::Done => Line::from(vec![
+            Span::styled("✓  ", Style::default().fg(SUCCESS)),
+            Span::styled(label.to_string(), Style::default().fg(DIM)),
+        ]),
+        FieldState::Active => {
+            let dots: String = "•".repeat(len);
+            Line::from(vec![
+                Span::styled("▸  ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("{label}  "),
+                    Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("{dots}▏"), Style::default().fg(ACCENT)),
+            ])
+        }
+        FieldState::Pending => Line::from(vec![
+            Span::styled("   ", Style::default()),
+            Span::styled(label.to_string(), Style::default().fg(DIM)),
+        ]),
+    }
 }
 
 /// Spinner generik untuk fase KDF berat di background thread (spawn_blocking)
