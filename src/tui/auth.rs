@@ -9,7 +9,7 @@ use crate::identity::keypair::KeyBundle;
 
 use super::app::{App, build_self_keys, refresh_invite};
 use super::contact::{inject_all_client_auth_keys, load_contacts_into, trigger_service_launch};
-use super::types::{CreatePhase, Screen, UnlockComputed};
+use super::types::{CreateComputed, CreatePhase, Screen, UnlockComputed};
 
 pub(super) fn handle_unlock_key(app: &mut App, key: KeyEvent) -> bool {
     use tokio::sync::mpsc;
@@ -189,23 +189,23 @@ pub(super) fn handle_create_key(app: &mut App, key: KeyEvent) -> bool {
                     app.pm_pass_confirm.zeroize();
                     app.create_phase = CreatePhase::PmPass;
                 } else {
-                    match create_vault_v3(app) {
-                        Ok(()) => {
-                            app.pass_input.zeroize();
-                            app.pass_confirm.zeroize();
-                            app.pm_pass_input.zeroize();
-                            app.pm_pass_confirm.zeroize();
-                            app.auth_error = None;
-                            app.create_phase = CreatePhase::AlterPass;
-                            app.init_step = 1;
-                            app.init_start_tick = app.tick_count;
-                            app.screen = Screen::Init;
-                            app.show_onboard_after_init = true;
-                        }
-                        Err(_) => {
-                            app.auth_error = Some("Gagal membuat vault.".into());
-                        }
-                    }
+                    // Registrasi vault butuh 2x Argon2id (slot ALTER + slot PM,
+                    // m=64MB tiap KDF) — dulu dipanggil langsung di key handler
+                    // ini, menahan render loop TANPA spinner sampai KDF selesai
+                    // (beda dari jalur unlock yang sudah benar). Sekarang sama
+                    // pola dengan unlock: spawn_blocking + Screen::Creating.
+                    use tokio::sync::mpsc;
+                    let alter_pass = zeroize::Zeroizing::new(app.pass_input.as_bytes().to_vec());
+                    let pm_pass = zeroize::Zeroizing::new(app.pm_pass_input.as_bytes().to_vec());
+                    let vault_path = app.vault_path.clone();
+                    let (tx, rx) = mpsc::unbounded_channel::<CreateComputed>();
+                    app.create_rx = Some(rx);
+                    app.auth_error = None;
+                    app.screen = Screen::Creating;
+                    tokio::task::spawn_blocking(move || {
+                        let computed = compute_create(vault_path, None, alter_pass, pm_pass);
+                        let _ = tx.send(computed);
+                    });
                 }
             }
         },
@@ -225,22 +225,61 @@ pub(super) fn handle_init_key(app: &mut App, key: KeyEvent) -> bool {
     false
 }
 
-fn create_vault_v3(app: &mut App) -> Result<(), crate::error::Error> {
-    let bundle = KeyBundle::generate();
-    let v3 = vault::create_v3(
-        &bundle,
-        app.pass_input.as_bytes(),   // slot ALTER
-        app.pm_pass_input.as_bytes(), // slot decoy PM
-    )?;
-    vault::write_vault_v3(&app.vault_path, &v3)?;
-    app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
-    // L-06: simpan juga key KDF lama untuk fallback baca file kontak pra-migrasi.
-    app.contacts_key_legacy = Some(contacts::derive_contacts_key_legacy(&bundle));
-    app.keys = Some(build_self_keys(&bundle, None));
-    app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
-    refresh_invite(app);
-    load_contacts_into(app);
-    Ok(())
+/// Komputasi berat (2x Argon2id + tulis file) — dipanggil dari spawn_blocking,
+/// tidak menyentuh App (sama kontrak dengan `compute_unlock`).
+///
+/// `existing_bundle`: `None` untuk registrasi vault baru (bundle digenerate
+/// di sini). `Some` untuk migrasi v1/v2->v3 — bundle adalah keypair identitas
+/// LAMA yang sudah di-unseal saat unlock; migrasi TIDAK boleh menggenerate
+/// identitas baru (itu akan mengubah fingerprint & memutus semua kontak).
+fn compute_create(
+    vault_path: std::path::PathBuf,
+    existing_bundle: Option<KeyBundle>,
+    pass_alter: zeroize::Zeroizing<Vec<u8>>,
+    pass_decoy: zeroize::Zeroizing<Vec<u8>>,
+) -> CreateComputed {
+    let bundle = existing_bundle.unwrap_or_else(KeyBundle::generate);
+    let v3 = match vault::create_v3(&bundle, &pass_alter, &pass_decoy) {
+        Ok(v) => v,
+        Err(_) => return CreateComputed::Err("Gagal membuat vault.".into()),
+    };
+    match vault::write_vault_v3(&vault_path, &v3) {
+        Ok(()) => CreateComputed::Ok(Box::new(bundle)),
+        Err(_) => CreateComputed::Err("Gagal membuat vault.".into()),
+    }
+}
+
+/// Terapkan hasil registrasi vault ke App — berjalan kembali di main thread
+/// setelah spawn_blocking selesai (sama kontrak dengan `apply_unlock_result`).
+pub(super) fn apply_create_result(app: &mut App, computed: CreateComputed) {
+    app.create_rx = None;
+    match computed {
+        CreateComputed::Ok(bundle) => {
+            app.pass_input.zeroize();
+            app.pass_confirm.zeroize();
+            app.pm_pass_input.zeroize();
+            app.pm_pass_confirm.zeroize();
+            app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
+            // L-06: simpan juga key KDF lama untuk fallback baca file kontak pra-migrasi.
+            app.contacts_key_legacy = Some(contacts::derive_contacts_key_legacy(&bundle));
+            app.keys = Some(build_self_keys(&bundle, None));
+            app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
+            refresh_invite(app);
+            load_contacts_into(app);
+            app.auth_error = None;
+            app.create_phase = CreatePhase::AlterPass;
+            app.init_step = 1;
+            app.init_start_tick = app.tick_count;
+            app.screen = Screen::Init;
+            app.show_onboard_after_init = true;
+        }
+        CreateComputed::Err(msg) => {
+            // Field TIDAK di-zeroize — biarkan user retry tanpa mengulang
+            // ketik ulang 4 passphrase (sama semantik dengan kode lama).
+            app.auth_error = Some(msg);
+            app.screen = Screen::Create;
+        }
+    }
 }
 
 pub(super) fn handle_migrate_key(app: &mut App, key: KeyEvent) -> bool {
@@ -279,7 +318,27 @@ pub(super) fn handle_migrate_key(app: &mut App, key: KeyEvent) -> bool {
                     app.pm_pass_confirm.zeroize();
                     app.migration_phase = 0;
                 } else {
-                    do_migrate(app);
+                    let Some(bundle) = app.migration_bundle.take() else {
+                        app.auth_error = Some("State error: bundle tidak ada.".into());
+                        return false;
+                    };
+                    // Sama alasan dengan registrasi baru: 2x Argon2id (m=64MB)
+                    // dulu dipanggil langsung di sini, menahan render loop
+                    // tanpa spinner. spawn_blocking + Screen::Migrating.
+                    // `bundle` (identitas LAMA) dibawa ke closure via `Some`
+                    // agar migrasi TIDAK menggenerate keypair baru.
+                    use tokio::sync::mpsc;
+                    let alter_pass = zeroize::Zeroizing::new(app.pass_input.as_bytes().to_vec());
+                    let pm_pass = zeroize::Zeroizing::new(app.pm_pass_input.as_bytes().to_vec());
+                    let vault_path = app.vault_path.clone();
+                    let (tx, rx) = mpsc::unbounded_channel::<CreateComputed>();
+                    app.migrate_rx = Some(rx);
+                    app.auth_error = None;
+                    app.screen = Screen::Migrating;
+                    tokio::task::spawn_blocking(move || {
+                        let computed = compute_create(vault_path, Some(bundle), alter_pass, pm_pass);
+                        let _ = tx.send(computed);
+                    });
                 }
             }
         }
@@ -288,55 +347,144 @@ pub(super) fn handle_migrate_key(app: &mut App, key: KeyEvent) -> bool {
     false
 }
 
-pub(super) fn do_migrate(app: &mut App) {
-    let bundle = match app.migration_bundle.take() {
-        Some(b) => b,
-        None => {
-            app.auth_error = Some("State error: bundle tidak ada.".into());
-            return;
-        }
-    };
+/// Terapkan hasil migrasi vault ke App — berjalan kembali di main thread
+/// setelah spawn_blocking selesai (sama kontrak dengan `apply_create_result`,
+/// tapi migrasi juga inject auth key + launch onion service karena vault
+/// lama biasanya sudah punya kontak, beda dari registrasi vault kosong baru).
+pub(super) fn apply_migrate_result(app: &mut App, computed: CreateComputed) {
+    app.migrate_rx = None;
+    match computed {
+        CreateComputed::Ok(bundle) => {
+            app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
+            // L-06: simpan juga key KDF lama untuk fallback baca file kontak pra-migrasi.
+            app.contacts_key_legacy = Some(contacts::derive_contacts_key_legacy(&bundle));
+            app.keys = Some(build_self_keys(&bundle, None));
+            app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
+            refresh_invite(app);
+            load_contacts_into(app);
+            // SEC-13: inject auth keys + launch onion service dengan kunci kontak.
+            // No-op bila bootstrap Tor belum selesai; handler tor_rx memanggil ulang.
+            inject_all_client_auth_keys(app);
+            trigger_service_launch(app);
 
-    let v3 = match vault::create_v3(
-        &bundle,
-        app.pass_input.as_bytes(),    // slot ALTER (passphrase lama)
-        app.pm_pass_input.as_bytes(), // slot decoy PM (passphrase baru)
-    ) {
-        Ok(v) => v,
-        Err(_) => {
-            app.auth_error = Some("Gagal membuat vault v3.".into());
-            return;
+            app.pass_input.zeroize();
+            app.pm_pass_input.zeroize();
+            app.pm_pass_confirm.zeroize();
+            app.migration_bundle = None;
+            app.migration_phase = 0;
+            app.auth_error = None;
+            app.init_step = 1;
+            app.init_start_tick = app.tick_count;
+            app.show_onboard_after_init = false;
+            app.screen = Screen::Init;
         }
-    };
+        CreateComputed::Err(msg) => {
+            // `migration_bundle` sudah di-take() sebelum spawn — pada gagal
+            // di titik ini hilang permanen (sama seperti kode lama sebelum
+            // refactor ini: tak ada jalan pulihkan tanpa restart app, karena
+            // KeyBundle sengaja TIDAK Clone — lihat catatan security di
+            // compute_create). Vault v1/v2 lama tetap utuh di disk (write
+            // atomic temp+rename, gagal sebelum rename tak menyentuh file
+            // asli) — restart lalu unlock+migrasi ulang tetap berhasil.
+            app.auth_error = Some(msg);
+            app.screen = Screen::Migrate;
+        }
+    }
+}
 
-    if vault::write_vault_v3(&app.vault_path, &v3).is_err() {
-        app.auth_error = Some("Gagal menulis vault ke disk.".into());
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bug report: registrasi vault baru terasa "stuck" karena 2x Argon2id
+    /// (m=64MB) dulu dijalankan langsung di key handler, menahan render loop
+    /// tanpa spinner. Fix: `compute_create` jadi fungsi murni yang dipanggil
+    /// dari `spawn_blocking` — test ini mengunci bahwa hasilnya tetap benar
+    /// (bukan cuma "jadi non-blocking tapi rusak"): file tertulis ke disk,
+    /// dan kedua passphrase membuka slot yang sesuai (round-trip penuh via
+    /// `vault::open_v3`, bukan cuma cek varian `CreateComputed`).
+    #[test]
+    fn compute_create_writes_vault_both_slots_open_correctly() {
+        let mut path = std::env::temp_dir();
+        path.push(format!("alter-test-compute-create-{}", std::process::id()));
+
+        let alter_pass = zeroize::Zeroizing::new(b"passphrase-alter-asli".to_vec());
+        let decoy_pass = zeroize::Zeroizing::new(b"passphrase-pm-decoy".to_vec());
+
+        let computed = compute_create(path.clone(), None, alter_pass, decoy_pass);
+        let bundle = match computed {
+            CreateComputed::Ok(b) => b,
+            CreateComputed::Err(e) => panic!("compute_create gagal tak terduga: {e}"),
+        };
+
+        let raw = std::fs::read(&path).expect("vault harus tertulis ke disk");
+        std::fs::remove_file(&path).ok();
+        assert_eq!(raw.len(), vault::VAULT_V3_SIZE, "ukuran vault harus tetap fixed");
+
+        let v3: Box<[u8; vault::VAULT_V3_SIZE]> =
+            raw.into_boxed_slice().try_into().unwrap();
+
+        match vault::open_v3(&v3, b"passphrase-alter-asli") {
+            vault::VaultOpenResultV3::AlterMode(opened) => {
+                assert_eq!(opened.identity.public_key(), bundle.identity.public_key());
+            }
+            vault::VaultOpenResultV3::PmMode { .. } => {
+                panic!("passphrase ALTER harus buka AlterMode, bukan PmMode");
+            }
+        }
+
+        match vault::open_v3(&v3, b"passphrase-pm-decoy") {
+            vault::VaultOpenResultV3::PmMode { .. } => {}
+            vault::VaultOpenResultV3::AlterMode(_) => {
+                panic!("passphrase decoy PM harus buka PmMode, bukan AlterMode");
+            }
+        }
     }
 
-    // Setup ALTER mode
-    app.contacts_key = Some(contacts::derive_contacts_key(&bundle));
-    // L-06: simpan juga key KDF lama untuk fallback baca file kontak pra-migrasi.
-    app.contacts_key_legacy = Some(contacts::derive_contacts_key_legacy(&bundle));
-    app.keys = Some(build_self_keys(&bundle, None));
-    app.lock_secrets(); // MEM-1: mlock setelah secret di lokasi final
-    refresh_invite(app);
-    load_contacts_into(app);
-    // SEC-13: inject auth keys + launch onion service dengan kunci kontak.
-    // No-op bila bootstrap Tor belum selesai; handler tor_rx memanggil ulang.
-    inject_all_client_auth_keys(app);
-    trigger_service_launch(app);
+    /// Bug serupa juga ada di jalur migrasi v1/v2->v3 (`do_migrate` lama) —
+    /// KDF dijalankan langsung di key handler. Fix sama: `compute_create`
+    /// dengan `existing_bundle: Some(..)`. Test ini mengunci syarat KRITIS
+    /// migrasi: identitas (fingerprint) HARUS dipertahankan, bukan generate
+    /// baru — kalau tidak, semua kontak lama putus (mismatch remote_static
+    /// saat handshake Noise_IK).
+    #[test]
+    fn compute_create_with_existing_bundle_preserves_identity() {
+        let mut path = std::env::temp_dir();
+        path.push(format!("alter-test-compute-migrate-{}", std::process::id()));
 
-    // Bersihkan state sensitif
-    app.pass_input.zeroize();
-    app.pm_pass_input.zeroize();
-    app.pm_pass_confirm.zeroize();
-    app.migration_bundle = None;
-    app.migration_phase = 0;
-    app.auth_error = None;
+        let original = KeyBundle::generate();
+        let original_pub_bytes = original.identity.public_key().to_bytes();
 
-    app.init_step = 1;
-    app.init_start_tick = app.tick_count;
-    app.show_onboard_after_init = false;
-    app.screen = Screen::Init;
+        let alter_pass = zeroize::Zeroizing::new(b"passphrase-lama".to_vec());
+        let decoy_pass = zeroize::Zeroizing::new(b"passphrase-pm-baru".to_vec());
+
+        let computed = compute_create(path.clone(), Some(original), alter_pass, decoy_pass);
+        std::fs::remove_file(&path).ok();
+
+        let bundle = match computed {
+            CreateComputed::Ok(b) => b,
+            CreateComputed::Err(e) => panic!("compute_create gagal tak terduga: {e}"),
+        };
+        assert_eq!(
+            bundle.identity.public_key().to_bytes(),
+            original_pub_bytes,
+            "migrasi harus pertahankan identitas lama, bukan generate baru"
+        );
+    }
+
+    #[test]
+    fn compute_create_reports_err_on_unwritable_path() {
+        // Parent directory sengaja tak dibuat — write_vault_v3 harus gagal
+        // fail-closed (bukan panic), hasilnya CreateComputed::Err (bukan Ok
+        // palsu). Portable lintas OS: `write` gagal kalau parent tak ada,
+        // baik di Unix maupun Windows.
+        let mut path = std::env::temp_dir();
+        path.push(format!("alter-test-nonexistent-parent-{}", std::process::id()));
+        path.push("vault.key");
+        let alter_pass = zeroize::Zeroizing::new(b"a".to_vec());
+        let decoy_pass = zeroize::Zeroizing::new(b"b".to_vec());
+
+        let computed = compute_create(path, None, alter_pass, decoy_pass);
+        assert!(matches!(computed, CreateComputed::Err(_)));
+    }
 }

@@ -37,11 +37,14 @@ use crate::session::{SessionCmd, SessionEvent};
 use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use app::{refresh_invite, App};
-use auth::{apply_unlock_result, handle_create_key, handle_init_key, handle_migrate_key, handle_unlock_key};
+use auth::{
+    apply_create_result, apply_migrate_result, apply_unlock_result, handle_create_key, handle_init_key,
+    handle_migrate_key, handle_unlock_key,
+};
 use chat::{handle_main_key, handle_session_event};
 use contact::{inject_all_client_auth_keys, trigger_service_launch};
 use pm::{handle_pm_add_key, handle_pm_main_key};
-use types::{FileTransferUiState, Notification, NotifLevel, Screen, UnlockComputed};
+use types::{CreateComputed, FileTransferUiState, Notification, NotifLevel, Screen, UnlockComputed};
 
 const SPLASH_TICKS: u64 = 12;
 
@@ -185,6 +188,16 @@ pub async fn run(
             maybe_unlock = recv_unlock(&mut app.unlock_rx) => {
                 if let Some(computed) = maybe_unlock {
                     apply_unlock_result(&mut app, computed);
+                }
+            }
+            maybe_create = recv_create(&mut app.create_rx) => {
+                if let Some(computed) = maybe_create {
+                    apply_create_result(&mut app, computed);
+                }
+            }
+            maybe_migrate = recv_create(&mut app.migrate_rx) => {
+                if let Some(computed) = maybe_migrate {
+                    apply_migrate_result(&mut app, computed);
                 }
             }
             _ = tick.tick() => {
@@ -337,6 +350,15 @@ async fn recv_unlock(
     }
 }
 
+async fn recv_create(
+    rx: &mut Option<mpsc::UnboundedReceiver<CreateComputed>>,
+) -> Option<CreateComputed> {
+    match rx.as_mut() {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn recv_tor(
     rx: &mut Option<mpsc::UnboundedReceiver<Result<BootstrappedTor, String>>>,
 ) -> Option<Result<BootstrappedTor, String>> {
@@ -405,6 +427,8 @@ fn handle_key(
         Screen::Unlock => handle_unlock_key(app, key),
         Screen::Unlocking => false, // abaikan semua input saat KDF berjalan di background
         Screen::Create => handle_create_key(app, key),
+        Screen::Creating => false, // abaikan semua input saat KDF+tulis vault berjalan di background
+        Screen::Migrating => false, // idem, untuk migrasi vault v1/v2->v3
         Screen::Init => handle_init_key(app, key),
         Screen::Onboard => {
             app.screen = Screen::Main;

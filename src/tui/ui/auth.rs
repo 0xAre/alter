@@ -134,7 +134,11 @@ pub(super) fn field_line(label: &str, len: usize, active: bool) -> Line<'static>
     ])
 }
 
-pub(super) fn render_unlocking(f: &mut Frame, app: &App) {
+/// Spinner generik untuk fase KDF berat di background thread (spawn_blocking)
+/// — dipakai oleh unlock, registrasi, dan migrasi vault. Satu implementasi
+/// dijaga sinkron dengan `tick_count` supaya animasi terlihat responsif;
+/// tanpa ini (dipanggil langsung di key handler) render loop freeze total.
+fn render_kdf_spinner(f: &mut Frame, app: &App, headline: &str, detail: &str) {
     let area = f.area();
     f.render_widget(Clear, area);
 
@@ -150,13 +154,13 @@ pub(super) fn render_unlocking(f: &mut Frame, app: &App) {
                 Style::default().fg(ACCENT),
             ),
             Span::styled(
-                "Membuka vault…",
+                headline.to_string(),
                 Style::default().fg(TEXT),
             ),
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "  Menurunkan kunci (Argon2id), harap tunggu.",
+            format!("  {detail}"),
             Style::default().fg(DIM),
         )),
         Line::from(""),
@@ -171,6 +175,21 @@ pub(super) fn render_unlocking(f: &mut Frame, app: &App) {
         ),
         card,
     );
+}
+
+pub(super) fn render_unlocking(f: &mut Frame, app: &App) {
+    render_kdf_spinner(f, app, "Membuka vault…", "Menurunkan kunci (Argon2id), harap tunggu.");
+}
+
+/// Registrasi vault baru: 2x Argon2id (slot ALTER + slot PM) berjalan di
+/// background thread — sama pola dengan `render_unlocking`.
+pub(super) fn render_creating(f: &mut Frame, app: &App) {
+    render_kdf_spinner(f, app, "Membuat vault…", "Menurunkan 2 kunci (Argon2id), harap tunggu.");
+}
+
+/// Migrasi vault v1/v2 -> v3: sama beban KDF dengan `render_creating`.
+pub(super) fn render_migrating(f: &mut Frame, app: &App) {
+    render_kdf_spinner(f, app, "Memigrasikan vault…", "Menurunkan 2 kunci (Argon2id), harap tunggu.");
 }
 
 pub(super) fn render_init(f: &mut Frame, app: &App) {

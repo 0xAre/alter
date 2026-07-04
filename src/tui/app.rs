@@ -16,7 +16,8 @@ use crate::transport::obfs4::Obfs4Status;
 use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use super::types::{
-    ChatLine, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomState, Screen, UnlockComputed,
+    ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomState, Screen,
+    UnlockComputed,
 };
 
 /// Material identitas milik sendiri (tersedia setelah unlock).
@@ -172,6 +173,13 @@ pub(crate) struct App {
     // ─── Async unlock ─────────────────────────────────────────────────────
     /// Receiver hasil KDF dari background thread (aktif hanya saat Screen::Unlocking).
     pub unlock_rx: Option<mpsc::UnboundedReceiver<UnlockComputed>>,
+    /// Receiver hasil registrasi vault baru dari background thread (aktif
+    /// hanya saat Screen::Creating) — sama pola dengan `unlock_rx`.
+    pub create_rx: Option<mpsc::UnboundedReceiver<CreateComputed>>,
+    /// Receiver hasil migrasi vault v1/v2->v3 dari background thread (aktif
+    /// hanya saat Screen::Migrating) — sama pola dengan `create_rx`, channel
+    /// terpisah karena alur & bookkeeping sukses-nya berbeda dari registrasi.
+    pub migrate_rx: Option<mpsc::UnboundedReceiver<CreateComputed>>,
 
     // ─── FT-01: File Transfer ─────────────────────────────────────────────
     /// State UI transfer file aktif (sisi pengirim atau penerima).
@@ -275,6 +283,8 @@ impl App {
             migration_bundle: None,
             migration_phase: 0,
             unlock_rx: None,
+            create_rx: None,
+            migrate_rx: None,
             file_transfer: FileTransferUiState::None,
             peer_ft_capable: false,
             send_file_buffer: String::new(),

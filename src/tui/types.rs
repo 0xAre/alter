@@ -20,6 +20,13 @@ pub(crate) enum Screen {
     /// Argon2id KDF berjalan di background thread — tampilkan spinner
     Unlocking,
     Create,
+    /// Registrasi vault baru: 2x Argon2id (slot ALTER + slot PM) + tulis file
+    /// berjalan di background thread — tampilkan spinner (sama alasan dengan
+    /// `Unlocking`, KDF berat tidak boleh menahan render loop).
+    Creating,
+    /// Migrasi vault v1/v2 -> v3: sama beban KDF dengan `Creating`, tapi
+    /// bundle keypair-nya adalah identitas LAMA (bukan digenerate baru).
+    Migrating,
     Init,
     Onboard,
     Main,
@@ -131,5 +138,15 @@ pub(crate) enum UnlockComputed {
         vault: Box<[u8; vault::VAULT_V3_SIZE]>,
     },
     NeedsMigration(KeyBundle),
+    Err(String),
+}
+
+/// Hasil komputasi registrasi vault baru (2x Argon2id + tulis file) dari
+/// background thread — bukti bahwa spawn_blocking dipakai, bukan menjalankan
+/// KDF langsung di key handler (yang menahan render loop tanpa spinner).
+pub(crate) enum CreateComputed {
+    // Boxed — hindari clippy::large_enum_variant (KeyBundle jauh lebih besar
+    // dari variant Err(String)).
+    Ok(Box<KeyBundle>),
     Err(String),
 }

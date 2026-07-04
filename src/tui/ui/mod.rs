@@ -32,6 +32,8 @@ pub(super) fn render(f: &mut Frame, app: &App) {
         Screen::Splash => auth::render_splash(f, app),
         Screen::Unlock | Screen::Create => auth::render_auth(f, app),
         Screen::Unlocking => auth::render_unlocking(f, app),
+        Screen::Creating => auth::render_creating(f, app),
+        Screen::Migrating => auth::render_migrating(f, app),
         Screen::Init => auth::render_init(f, app),
         Screen::Onboard => auth::render_onboard(f, app),
         Screen::Main => main::render_main(f, app),
