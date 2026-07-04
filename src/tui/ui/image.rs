@@ -1,7 +1,13 @@
 //! FT-01: render gambar inline di terminal via viuer.
 //!
 //! Dipanggil SETELAH terminal.draw() — viuer menulis escape code langsung ke
-//! terminal, bukan via ratatui widget system. Kitty → Sixel → half-block fallback.
+//! terminal, bukan via ratatui widget system. Fallback aktual: iTerm → Kitty →
+//! half-block (Block) — bergantung fitur viuer yang aktif di Cargo.toml.
+//! FT-AC-05: crate `viuer` MENDUKUNG Sixel, tapi fitur "sixel" (butuh dependency
+//! tambahan `sixel-rs`) TIDAK diaktifkan di Cargo.toml — jangan klaim Sixel di
+//! dokumentasi user-facing sampai fitur itu benar-benar dinyalakan. Fallback
+//! tetap otomatis & tak pernah hard-fail (`viuer::print` selalu jatuh ke Block
+//! di terminal tanpa protokol grafis apa pun).
 //!
 //! LEAK-1: decode & render dilakukan SEPENUHNYA di memori. Tidak ada file
 //! sementara di disk (dulu memakai `tempfile::NamedTempFile` yang menulis plaintext

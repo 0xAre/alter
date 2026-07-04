@@ -27,6 +27,10 @@ pub enum SessionCmd {
         header: file_transfer::FileHeader,
         data:   Vec<u8>,
     },
+    /// FT-AC-09: penerima menolak file yang SUDAH selesai diterima+diverifikasi
+    /// (pilihan [T] di modal). Kirim TYPE_CANCEL agar pengirim tahu file
+    /// dibuang, bukan diam-diam tanpa notifikasi ke pihak lain.
+    RejectFile,
 }
 
 // FT-01: byte pertama setiap frame post-handshake menentukan tipe konten.
@@ -66,7 +70,13 @@ pub enum SessionEvent {
     /// FT-01: file berhasil diterima dan diverifikasi; data siap disimpan.
     FileReceived { name: String, data: Vec<u8> },
     /// FT-01: transfer gagal (timeout, SHA-256 mismatch, peer cancel).
+    /// Selalu berarti transfer yang SEDANG AKTIF di UI (`app.file_transfer`)
+    /// gagal — pemanggil boleh reset state ke `None`.
     FileError(String),
+    /// FT-AC-11: FileHeader BARU dari peer diabaikan karena satu transfer
+    /// sudah aktif di arah manapun. TIDAK mempengaruhi transfer yang sedang
+    /// berjalan — UI tidak boleh mereset `app.file_transfer` untuk event ini.
+    FileRejectedDuplicate(String),
     /// FT-01: semua chunk file berhasil dikirim ke peer.
     FileSent { name: String },
 }
@@ -171,6 +181,12 @@ where
 
     let mut ft_rx: Option<file_transfer::FileTransferState> = None;
     let mut ft_deadline: Option<tokio::time::Instant> = None;
+    // FT-AC-11: satu transfer aktif per sesi (PRD scope), dua arah sekaligus.
+    // `ft_tx_active` menandai kita sedang MENGIRIM; dipakai bersama `ft_rx`
+    // untuk menolak FileHeader baru dari peer selama salah satu arah aktif —
+    // mencegah FileHeader kedua diam-diam menimpa & meng-zeroize transfer yang
+    // sedang berjalan (baik arah masuk maupun keluar).
+    let mut ft_tx_active = false;
 
     'active: loop {
         tokio::select! {
@@ -191,6 +207,7 @@ where
                     }
                     Some(SessionCmd::SendFile { header, mut data }) => {
                         let name = header.name.clone();
+                        ft_tx_active = true;
 
                         // FileHeader frame: 0x01 | JSON
                         let fh_json = match serde_json::to_vec(&header) {
@@ -239,7 +256,21 @@ where
                             break 'active;
                         }
 
+                        ft_tx_active = false;
                         let _ = events.send(SessionEvent::FileSent { name });
+                    }
+                    Some(SessionCmd::RejectFile) => {
+                        // FT-AC-09: file sudah selesai diterima+diverifikasi saat
+                        // user menekan [T]; beri tahu pengirim lewat frame yang
+                        // sama dipakai untuk pembatalan (aman karena FT-AC-11
+                        // menjamin cuma ada satu transfer aktif per sesi — tidak
+                        // ada transfer lain yang bisa ikut ter-cancel keliru).
+                        let cancel = [file_transfer::TYPE_CANCEL];
+                        let padded = crate::crypto::padding::pad(&cancel);
+                        let mut ct = vec![0u8; padded.len() + 16];
+                        if let Ok(n) = session.encrypt(&padded, &mut ct) {
+                            let _ = write_frame(&mut wr, &ct[..n]).await;
+                        }
                     }
                     None => break 'active, // UI menutup room
                 }
@@ -279,8 +310,16 @@ where
                                     }
                                     file_transfer::TYPE_FH => {
                                         if let Ok(header) = serde_json::from_slice::<file_transfer::FileHeader>(&data[1..]) {
-                                            // Validasi header peer TIDAK terpercaya sebelum alokasi (DoS-1/DoS-2).
-                                            if let Err(e) = header.validate() {
+                                            // FT-AC-11: tolak FileHeader baru bila satu transfer sudah
+                                            // aktif di arah manapun (masuk ATAU keluar) — sebelumnya
+                                            // header kedua diam-diam menimpa `ft_rx`, men-drop (dan
+                                            // meng-zeroize via Drop) transfer yang sedang berjalan
+                                            // tanpa notifikasi apa pun ke siapa pun.
+                                            if ft_rx.is_some() || ft_tx_active {
+                                                let _ = events.send(SessionEvent::FileRejectedDuplicate(
+                                                    "Peer mencoba kirim file baru saat satu transfer masih berlangsung — diabaikan.".into(),
+                                                ));
+                                            } else if let Err(e) = header.validate() {
                                                 let _ = events.send(SessionEvent::FileError(e));
                                             } else {
                                                 // Clamp deadline agar total_bytes besar tak menonaktifkan timeout (DoS-3).
@@ -487,6 +526,70 @@ mod tests {
             matches!(resp_result, Err(Error::IdentityMismatch)),
             "responder harus menolak peer yang tidak dikenal"
         );
+        let _ = init.await;
+    }
+
+    // --- TEMP VERIFICATION TEST (FT-AC-01 end-to-end) — dihapus setelah verifikasi ---
+    #[tokio::test]
+    async fn temp_file_transfer_end_to_end_byte_identical() {
+        use sha2::{Digest, Sha256};
+
+        let server = NoiseKey::generate();
+        let client = NoiseKey::generate();
+        let server_sk = server.secret_bytes();
+        let server_pk = server.public_bytes();
+        let client_sk = client.secret_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (_resp_out_tx, resp_out_rx) = mpsc::unbounded_channel::<SessionCmd>();
+        let (resp_ev_tx, mut resp_ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let resp = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            run_session(stream, Role::Responder, server_sk, None, resp_out_rx, resp_ev_tx).await
+        });
+
+        let (init_out_tx, init_out_rx) = mpsc::unbounded_channel::<SessionCmd>();
+        let (init_ev_tx, _init_ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let init = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            run_session(stream, Role::Initiator, client_sk, Some(server_pk), init_out_rx, init_ev_tx).await
+        });
+
+        // File ~200KB → beberapa chunk @ 60KB, membuktikan chunking+reassembly
+        // lewat jalur jaringan asli (encrypt/decrypt/padding/frame), bukan cuma
+        // pemanggilan fungsi langsung.
+        let total = file_transfer::CHUNK_SIZE * 3 + 777;
+        let original: Vec<u8> = (0..total).map(|i| ((i * 7 + 3) % 256) as u8).collect();
+        let sha256 = hex::encode(Sha256::digest(&original));
+        let chunk_count = (total as u64).div_ceil(file_transfer::CHUNK_SIZE as u64) as u32;
+        let header = file_transfer::FileHeader {
+            name: "e2e.bin".into(),
+            mime: "application/octet-stream".into(),
+            total_bytes: total as u64,
+            chunk_count,
+            sha256,
+        };
+
+        init_out_tx
+            .send(SessionCmd::SendFile { header, data: original.clone() })
+            .unwrap();
+
+        let received = loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::FileReceived { data, .. }) => break data,
+                Some(SessionEvent::FileError(e)) => panic!("transfer gagal tak terduga: {e}"),
+                Some(_) => continue,
+                None => panic!("kanal tertutup sebelum FileReceived"),
+            }
+        };
+
+        assert_eq!(received.len(), original.len());
+        assert_eq!(received, original, "file diterima harus byte-identical dgn yang dikirim");
+
+        drop(init_out_tx);
+        let _ = resp.await;
         let _ = init.await;
     }
 }

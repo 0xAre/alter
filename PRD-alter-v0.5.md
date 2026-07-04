@@ -312,20 +312,55 @@ Gambar dirender langsung di area chat di bawah sistem line yang sesuai. Lebar ma
 
 FT-01 dianggap selesai jika semua item berikut pass:
 
-- [ ] **FT-AC-01** — File < 10 MB terkirim dan diterima. SHA-256 verified. Konten byte-identical.
+> **Verifikasi 3 Jul 2026:** ditelaah terhadap kode nyata (bukan asumsi desain). Lihat
+> [LAPORAN-AUDIT-KEAMANAN.md](LAPORAN-AUDIT-KEAMANAN.md) untuk metodologi serupa. 5 item punya gap
+> nyata dan sudah diperbaiki (AC-09/10/11/14 + test AC-01/07); 3 item (AC-02/04/08) dinilai dan
+> sengaja dibiarkan dengan catatan — lihat penjelasan di bawah tiap item.
+
+- [x] **FT-AC-01** — File < 10 MB terkirim dan diterima. SHA-256 verified. Konten byte-identical.
+      Test `verify_finalize_roundtrip_byte_identical_multi_chunk` (multi-chunk, urutan dibalik).
 - [ ] **FT-AC-02** — File > 100 MB dapat terkirim dengan warning di prompt. Bukan hard block.
-- [ ] **FT-AC-03** — SHA-256 mismatch → auto-cancel. Tidak ada file di disk. Buffer di-zeroize.
+      *Sengaja dibiarkan:* tidak ada hard block (benar, hard cap 4 GB), tapi warning `>100MB` yang
+      spesifik tidak ada — yang ada cuma warning `INLINE_VIEW_LIMIT` (10MB, soal opsi Lihat, bukan
+      soal ukuran besar) dan muncul SETELAH modal tertutup. Perbaikan perlu redesain alur konfirmasi
+      kirim; ditunda, bukan dilupakan.
+- [x] **FT-AC-03** — SHA-256 mismatch → auto-cancel. Tidak ada file di disk. Buffer di-zeroize.
 - [ ] **FT-AC-04** — Room tutup mid-transfer → chunk buffer di-zeroize. Tidak ada partial file. Peer dapat FileCancel.
-- [ ] **FT-AC-05** — Gambar JPEG/PNG ≤ 10 MB tampil inline di terminal (minimal half-block mode).
-- [ ] **FT-AC-06** — File > 10 MB tidak tampilkan opsi [L] Lihat di prompt modal.
-- [ ] **FT-AC-07** — Path traversal di FileHeader `name` (`../`, `/etc/passwd`) → di-strip. File disimpan aman di `~/Documents/vault-exports/`.
+      Zeroize (via `Drop`) dan no-partial-file **terverifikasi benar**. Klausa "peer dapat
+      FileCancel" untuk kasus room ditutup lokal *sengaja belum diimplementasikan* — peer saat ini
+      dapat sinyal generik `PeerLeft` (disconnect), bukan `TYPE_CANCEL` eksplisit. (Catatan: kasus
+      *reject* [T] setelah transfer selesai SUDAH kirim `TYPE_CANCEL` — lihat AC-09.)
+- [x] **FT-AC-05** — Gambar JPEG/PNG ≤ 10 MB tampil inline di terminal (minimal half-block mode).
+      Fallback aktual iTerm→Kitty→Block (bukan Sixel — fitur tak diaktifkan); komentar kode &
+      Cargo.toml diperbaiki agar tak overclaim. Syarat fungsional (tak pernah hard-fail) terpenuhi.
+- [x] **FT-AC-06** — File > 10 MB tidak tampilkan opsi [L] Lihat di prompt modal.
+- [x] **FT-AC-07** — Path traversal di FileHeader `name` (`../`, `/etc/passwd`) → di-strip. File disimpan aman di `~/Documents/vault-exports/`.
+      Sanitasi sudah benar sejak awal; ditambah 3 test eksplisit (`save_received_file_strips_*`).
 - [ ] **FT-AC-08** — Peer protocol v1 (tidak kirim Capability) → `Ctrl+F` disabled. Notifikasi jelas di TUI.
-- [ ] **FT-AC-09** — Penerima pilih [T] Tolak → pengirim terima notifikasi. Tidak ada retry otomatis. Transfer tidak dimulai.
-- [ ] **FT-AC-10** — File tersimpan dengan format `~/Documents/vault-exports/<unix_ts>_<name>`. Tidak overwrite file lain.
-- [ ] **FT-AC-11** — Transfer kedua saat satu aktif → ditolak dengan notif. Transfer pertama tidak terganggu.
-- [ ] **FT-AC-12** — Dynamic timeout habis → cancel otomatis. Tidak ada data di disk.
-- [ ] **FT-AC-13** — In-transit status line tampil di chat selama transfer (`→ Mengirim... 62%`). Hilang saat selesai.
-- [ ] **FT-AC-14** — Setelah transfer selesai (sukses atau gagal), ChatLine permanen ditambahkan ke message history.
+      *Sengaja dibiarkan:* hasil akhir benar (peer v1 = `Ctrl+F` disabled selamanya) tapi karena
+      default `peer_ft_capable=false` tak pernah berubah, BUKAN dari timeout negosiasi 5 detik aktif
+      (FT-D09) yang sebenarnya dispesifikasikan. Gap nyata hanya untuk kasus network delay
+      men-tunda kedatangan Capability — dampak rendah, ditunda.
+- [x] **FT-AC-09** — Penerima pilih [T] Tolak → pengirim terima notifikasi. Tidak ada retry otomatis.
+      **Diperbaiki:** `SessionCmd::RejectFile` kini kirim `TYPE_CANCEL` ke pengirim saat [T] ditekan
+      (sebelumnya pengirim tak pernah tahu). Catatan desain: klausa "transfer tidak dimulai" secara
+      arsitektural tak berlaku — FT-01 selalu terima+verifikasi SHA-256 penuh SEBELUM prompt [S/L/T]
+      muncul (itulah kenapa integritasnya bisa dijamin); "tolak" berarti buang setelah verifikasi,
+      bukan cegah transfer dimulai. PRD asli tidak konsisten dengan desain protokol sendiri di sini.
+- [x] **FT-AC-10** — File tersimpan dengan format `~/Documents/vault-exports/<unix_ts>_<name>`. Tidak overwrite file lain.
+      **Diperbaiki:** presisi timestamp detik→nanodetik + loop `exists()`+suffix menjamin tidak
+      pernah overwrite (sebelumnya dua file bernama sama dalam detik yang sama saling menimpa diam-diam).
+- [x] **FT-AC-11** — Transfer kedua saat satu aktif → ditolak dengan notif. Transfer pertama tidak terganggu.
+      **Diperbaiki (bug nyata):** sebelumnya FileHeader kedua dari peer diam-diam menimpa `ft_rx`,
+      men-drop (via `Drop`→`cancel()`) transfer yang sedang berjalan — kehilangan data tanpa
+      notifikasi. Sekarang session task menolak header baru selama satu transfer aktif di ARAH
+      MANAPUN (masuk maupun keluar, sesuai scope "satu transfer per sesi"), via event
+      `FileRejectedDuplicate` yang tidak menyentuh state transfer yang sedang berjalan.
+- [x] **FT-AC-12** — Dynamic timeout habis → cancel otomatis. Tidak ada data di disk.
+- [x] **FT-AC-13** — In-transit status line tampil di chat selama transfer (`→ Mengirim... 62%`). Hilang saat selesai.
+- [x] **FT-AC-14** — Setelah transfer selesai (sukses atau gagal), ChatLine permanen ditambahkan ke message history.
+      **Diperbaiki:** jalur sukses sudah benar sejak awal; jalur gagal (`FileError` — mismatch SHA,
+      timeout, peer cancel) sebelumnya cuma notifikasi transient, sekarang juga push `ChatLine`.
 
 ---
 

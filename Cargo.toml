@@ -90,7 +90,8 @@ tor-llcrypto = "0.43.0"    # curve25519::StaticSecret, curve25519::PublicKey
 # fix: HasKind/ErrorKind untuk deteksi LocalResourceAlreadyInUse saat restart onion service
 tor-error = "0.43.0"
 
-# FT-01: render gambar di terminal (Kitty/Sixel/half-block auto-detect).
+# FT-01: render gambar di terminal (iTerm/Kitty/half-block auto-detect —
+# fitur "sixel" TIDAK diaktifkan, lihat src/tui/ui/image.rs untuk detail).
 # LEAK-1: pakai viuer::print(&DynamicImage) — render dari memori, TANPA file temp.
 viuer = "0.9"
 

@@ -199,4 +199,43 @@ mod tests {
         st.receive_chunk(0, vec![1u8, 2, 3]);
         assert!(st.verify_and_finalize().is_err()); // sha256 "aaa..." tak cocok
     }
+
+    /// FT-AC-01: file multi-chunk terkirim/diterima, SHA-256 verified,
+    /// konten byte-identical — termasuk chunk yang tiba tidak berurutan
+    /// (reassembly harus pakai index, bukan urutan insert).
+    #[test]
+    fn verify_finalize_roundtrip_byte_identical_multi_chunk() {
+        // Bangun file ~250 KB (> 4 chunk @ 60KB) dengan konten acak-terstruktur,
+        // supaya benar2 menguji reassembly multi-chunk, bukan cuma 1 chunk.
+        let total = CHUNK_SIZE * 4 + 12345;
+        let original: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let sha256 = hex::encode(Sha256::digest(&original));
+        let chunk_count = (total as u64).div_ceil(CHUNK_SIZE as u64) as u32;
+
+        let header = FileHeader {
+            name: "roundtrip.bin".into(),
+            mime: "application/octet-stream".into(),
+            total_bytes: total as u64,
+            chunk_count,
+            sha256,
+        };
+        header.validate().expect("header harus valid");
+
+        let mut st = FileTransferState::new(header);
+        // Feed chunk dengan urutan SENGAJA dibalik untuk membuktikan reassembly
+        // memakai index, bukan urutan insert.
+        let chunks: Vec<(u32, Vec<u8>)> = original
+            .chunks(CHUNK_SIZE)
+            .enumerate()
+            .map(|(i, c)| (i as u32, c.to_vec()))
+            .collect();
+        for (idx, data) in chunks.into_iter().rev() {
+            st.receive_chunk(idx, data);
+        }
+        assert!(st.is_complete());
+
+        let result = st.verify_and_finalize().expect("hash cocok, harus Ok");
+        assert_eq!(result.len(), original.len());
+        assert_eq!(result, original, "konten hasil reassembly harus byte-identical");
+    }
 }

@@ -21,7 +21,7 @@ pub(super) fn handle_main_key(
 ) -> bool {
     // FT-01: intercept [s/l/t] saat modal "file diterima" aktif, apapun mode-nya.
     if matches!(&app.file_transfer, FileTransferUiState::Received { .. }) {
-        return handle_received_file_key(app, key);
+        return handle_received_file_key(app, out_tx, key);
     }
 
     match app.mode {
@@ -409,7 +409,11 @@ fn handle_send_file_key(app: &mut App, key: KeyEvent) {
 
 /// Handler key [S/L/T/Esc] untuk modal "file diterima".
 /// Dipanggil saat `app.file_transfer == Received` — intercept semua input.
-fn handle_received_file_key(app: &mut App, key: KeyEvent) -> bool {
+fn handle_received_file_key(
+    app: &mut App,
+    out_tx: &mut Option<mpsc::UnboundedSender<SessionCmd>>,
+    key: KeyEvent,
+) -> bool {
     let is_image = match &app.file_transfer {
         FileTransferUiState::Received { is_image, .. } => *is_image,
         _ => return false,
@@ -452,6 +456,14 @@ fn handle_received_file_key(app: &mut App, key: KeyEvent) -> bool {
             }
             _ => {
                 data.zeroize();
+                // FT-AC-09: beri tahu pengirim bahwa file yang sudah terkirim
+                // penuh dibuang di sisi penerima — sebelumnya pengirim tidak
+                // pernah tahu (transfer sudah selesai di layer protokol saat
+                // modal [S/L/T] muncul, jadi ini notifikasi post-hoc, bukan
+                // pembatalan transfer yang sedang berjalan).
+                if let Some(tx) = out_tx.as_ref() {
+                    let _ = tx.send(SessionCmd::RejectFile);
+                }
                 app.messages.push(ChatLine::system(format!("↓ Transfer '{name}' ditolak.")));
                 app.set_notif_info("Transfer ditolak — data dihapus dari memori.");
             }
@@ -594,8 +606,27 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.file_transfer = FileTransferUiState::Received { name, data, is_image };
         }
         SessionEvent::FileError(e) => {
+            // FT-AC-14: catatan permanen di riwayat chat, bukan cuma notif
+            // transient — sebelumnya kegagalan/pembatalan transfer (SHA-256
+            // mismatch, timeout, peer cancel) tidak meninggalkan jejak apa pun
+            // di message history begitu notifikasi hilang.
+            let name = match &app.file_transfer {
+                FileTransferUiState::Sending { name, .. }
+                | FileTransferUiState::Receiving { name, .. } => Some(name.clone()),
+                _ => None,
+            };
             app.file_transfer = FileTransferUiState::None;
+            match name {
+                Some(name) => app.messages.push(ChatLine::system(format!("✕ Transfer '{name}' gagal: {e}"))),
+                None => app.messages.push(ChatLine::system(format!("✕ Transfer gagal: {e}"))),
+            }
             app.set_notif_error(format!("[!] Transfer gagal: {e}"));
+        }
+        SessionEvent::FileRejectedDuplicate(e) => {
+            // FT-AC-11: HANYA notifikasi — transfer yang sedang aktif (bila
+            // ada) tidak disentuh sama sekali, ini murni soal header BARU yang
+            // diabaikan oleh session task.
+            app.set_notif_warn(format!("[!] {e}"));
         }
         SessionEvent::FileSent { name } => {
             app.file_transfer = FileTransferUiState::None;
@@ -626,16 +657,82 @@ fn save_received_file(name: &str, data: &[u8]) -> Result<std::path::PathBuf, Str
         .collect();
     let safe_name = if safe_name.is_empty() { "received_file".to_string() } else { safe_name };
 
+    // FT-AC-10: nanodetik (bukan detik) drastis mengurangi peluang tabrakan;
+    // loop exists()+suffix di bawah menjamin TIDAK PERNAH overwrite walau
+    // tabrakan tetap terjadi (mis. jam sistem non-monotonic).
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_nanos();
 
     let dir = get_vault_exports_dir()?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Gagal buat direktori: {e}"))?;
-    let path = dir.join(format!("{ts}_{safe_name}"));
+
+    let mut path = dir.join(format!("{ts}_{safe_name}"));
+    let mut suffix = 1u32;
+    while path.exists() {
+        path = dir.join(format!("{ts}_{suffix}_{safe_name}"));
+        suffix += 1;
+    }
+
     std::fs::write(&path, data)
         .map_err(|e| format!("Gagal tulis file: {e}"))?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FT-AC-07: nama file dari peer TIDAK TERPERCAYA yang mengandung path
+    /// traversal harus di-strip ke basename saja — file akhir wajib berada
+    /// tepat di dalam `get_vault_exports_dir()`, tidak pernah keluar.
+    #[test]
+    fn save_received_file_strips_path_traversal() {
+        let dir = get_vault_exports_dir().unwrap();
+
+        let cases = ["../../etc/passwd", "../../../secret.txt", "a/b/c/evil.sh"];
+        for name in cases {
+            let path = save_received_file(name, b"isi").unwrap();
+            assert_eq!(
+                path.parent().unwrap(),
+                dir,
+                "file untuk input {name:?} harus tetap di dalam vault-exports, dapat: {path:?}"
+            );
+            assert!(
+                !path.to_string_lossy().contains(".."),
+                "path hasil tidak boleh mengandung '..' — dapat: {path:?}"
+            );
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    /// Nama kosong atau hanya terdiri dari komponen traversal (mis. "..")
+    /// harus fallback ke nama generik, bukan gagal atau menghasilkan nama aneh.
+    #[test]
+    fn save_received_file_empty_or_dotdot_name_falls_back() {
+        let dir = get_vault_exports_dir().unwrap();
+        for name in ["", "..", "."] {
+            let path = save_received_file(name, b"x").unwrap();
+            assert_eq!(path.parent().unwrap(), dir);
+            assert!(
+                path.file_name().unwrap().to_string_lossy().ends_with("received_file"),
+                "nama edge-case {name:?} harus fallback ke 'received_file', dapat: {path:?}"
+            );
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    /// Karakter kontrol/NUL harus difilter, dan panjang nama dibatasi 200 char.
+    #[test]
+    fn save_received_file_strips_control_chars_and_limits_length() {
+        let dir = get_vault_exports_dir().unwrap();
+        let name = format!("evil\0\x01name{}", "x".repeat(300));
+        let path = save_received_file(&name, b"x").unwrap();
+        assert_eq!(path.parent().unwrap(), dir);
+        let fname = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(!fname.contains('\0') && !fname.contains('\x01'));
+        std::fs::remove_file(&path).ok();
+    }
 }
