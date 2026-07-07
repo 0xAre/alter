@@ -19,6 +19,9 @@ use ratatui::layout::Alignment;
 use super::app::App;
 use super::types::Screen;
 
+// Dipakai chat.rs untuk hitung baris visual wrap-aware (msg_visual_rows).
+pub(super) use main::render_chat_line_plain;
+
 use theme::{ACCENT, DIM, MIN_HEIGHT, MIN_WIDTH};
 use helpers::centered_rect_abs;
 

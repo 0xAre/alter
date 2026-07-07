@@ -140,9 +140,10 @@ pub(super) fn handle_main_key(
                 }
                 return false;
             }
-            // Reply UX-02: Ctrl+R buka mode pilih pesan — beda dari 'r' polos
-            // (yang cuma mengutip pesan terakhir dari peer), ini bisa memilih
-            // pesan mana pun (milik sendiri maupun peer) di riwayat yang tampil.
+            // Reply UX-02: Ctrl+R buka mode pilih pesan — bisa memilih pesan
+            // mana pun (milik sendiri maupun peer) di riwayat yang tampil.
+            // Satu-satunya jalur reply: binding 'r' polos lama dihapus karena
+            // menelan huruf 'r' pertama saat mengetik pesan berawalan "r".
             if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
                 if app.room == RoomState::Open && app.replying_to.is_none() {
                     match (0..app.messages.len()).rev().find(|&i| is_selectable(&app.messages[i])) {
@@ -162,30 +163,24 @@ pub(super) fn handle_main_key(
                 }
                 KeyCode::Backspace => { app.input.pop(); }
                 KeyCode::Enter => send_message(app, out_tx),
-                // Scroll chat: PageUp / PageDown
+                // Scroll chat: PageUp / PageDown / End / Home
                 KeyCode::PageUp => {
-                    app.chat_scroll = app.chat_scroll.saturating_add(SCROLL_STEP);
+                    // Clamp ke max supaya scroll tidak "terdampar" jauh di atas riwayat.
+                    app.chat_scroll =
+                        (app.chat_scroll + SCROLL_STEP).min(max_scroll_rows(app));
                 }
                 KeyCode::PageDown => {
                     app.chat_scroll = app.chat_scroll.saturating_sub(SCROLL_STEP);
-                }
-                // Reply: 'r' saat input kosong → kutip pesan terakhir dari peer
-                KeyCode::Char('r') if app.input.is_empty() && app.replying_to.is_none() => {
-                    let last_peer = app.messages.iter().rev()
-                        .find(|m| matches!(m.who, super::types::Who::Peer))
-                        .map(|m| m.text.clone());
-                    if let Some(raw) = last_peer {
-                        // Jika pesan itu sendiri sudah reply, kutip bagian actual-nya saja
-                        let quote = if let Some((_q, actual)) = parse_reply_text(&raw) {
-                            actual.to_string()
-                        } else {
-                            raw
-                        };
-                        let truncated = truncate_quote(&quote);
-                        app.replying_to = Some(truncated);
-                    } else {
-                        app.set_notif_info("[!] Belum ada pesan untuk dibalas.");
+                    if app.chat_scroll == 0 {
+                        app.unread_below = 0;
                     }
+                }
+                KeyCode::End => {
+                    app.chat_scroll = 0;
+                    app.unread_below = 0;
+                }
+                KeyCode::Home => {
+                    app.chat_scroll = max_scroll_rows(app);
                 }
                 KeyCode::Char(c)
                     // Batas 512 karakter untuk pesan chat
@@ -365,9 +360,10 @@ fn send_message(app: &mut App, out_tx: &Option<mpsc::UnboundedSender<SessionCmd>
         text
     };
     app.chat_scroll = 0; // scroll ke bawah setelah kirim
+    app.unread_below = 0;
     if let Some(tx) = out_tx {
         if tx.send(SessionCmd::Text(full_text.clone())).is_ok() {
-            app.messages.push(ChatLine::me(full_text));
+            push_chat_line(app, ChatLine::me(full_text));
         }
     }
 }
@@ -397,6 +393,7 @@ fn leave_room(
     app.file_transfer = FileTransferUiState::None;
     app.send_file_buffer.clear();
     app.chat_scroll = 0;
+    app.unread_below = 0;
     app.replying_to = None;
     app.select_reply_idx = None;
     app.set_notif_info("Keluar dari sesi. Riwayat dibuang.");
@@ -503,14 +500,14 @@ fn handle_received_file_key(
                 match save_received_file(&name, &data) {
                     Ok(path) => {
                         data.zeroize();
-                        app.messages.push(ChatLine::system(format!(
+                        push_chat_line(app, ChatLine::system(format!(
                             "↓ [✓] '{name}' disimpan (⚠ plaintext di disk — hapus manual bila perlu anti-forensik)."
                         )));
                         app.set_notif_warn(format!("↓ Disimpan (jejak disk): {}", path.display()));
                     }
                     Err(e) => {
                         data.zeroize();
-                        app.messages.push(ChatLine::system(format!("↓ Gagal simpan '{name}'.")));
+                        push_chat_line(app, ChatLine::system(format!("↓ Gagal simpan '{name}'.")));
                         app.set_notif_error(format!("[!] Gagal simpan: {e}"));
                     }
                 }
@@ -518,7 +515,7 @@ fn handle_received_file_key(
             KeyCode::Char('l') | KeyCode::Char('L') => {
                 // Serahkan ke event loop utama (mod.rs) untuk render via viuer
                 app.pending_image_render = Some(data);
-                app.messages.push(ChatLine::system(format!("↓ Menampilkan '{name}' — tekan sembarang tombol untuk kembali.")));
+                push_chat_line(app, ChatLine::system(format!("↓ Menampilkan '{name}' — tekan sembarang tombol untuk kembali.")));
             }
             _ => {
                 data.zeroize();
@@ -530,7 +527,7 @@ fn handle_received_file_key(
                 if let Some(tx) = out_tx.as_ref() {
                     let _ = tx.send(SessionCmd::RejectFile);
                 }
-                app.messages.push(ChatLine::system(format!("↓ Transfer '{name}' ditolak.")));
+                push_chat_line(app, ChatLine::system(format!("↓ Transfer '{name}' ditolak.")));
                 app.set_notif_info("Transfer ditolak — data dihapus dari memori.");
             }
         }
@@ -560,14 +557,22 @@ fn handle_select_reply_key(app: &mut App, idx: usize, key: KeyEvent) -> bool {
             if let Some(prev) = (0..idx).rev().find(|&i| is_selectable(&app.messages[i])) {
                 // Geser viewport mengikuti seleksi supaya pesan yang baru
                 // disorot tetap terlihat walau berada di luar window saat ini.
-                let delta: usize = app.messages[prev..idx].iter().map(visual_lines).sum();
+                let (w, _) = app.chat_viewport.get();
+                let delta: usize = app.messages[prev..idx]
+                    .iter()
+                    .map(|m| msg_visual_rows(m, w))
+                    .sum();
                 app.chat_scroll += delta;
                 app.select_reply_idx = Some(prev);
             }
         }
         KeyCode::Down => {
             if let Some(next) = (idx + 1..app.messages.len()).find(|&i| is_selectable(&app.messages[i])) {
-                let delta: usize = app.messages[idx..next].iter().map(visual_lines).sum();
+                let (w, _) = app.chat_viewport.get();
+                let delta: usize = app.messages[idx..next]
+                    .iter()
+                    .map(|m| msg_visual_rows(m, w))
+                    .sum();
                 app.chat_scroll = app.chat_scroll.saturating_sub(delta);
                 app.select_reply_idx = Some(next);
             }
@@ -592,9 +597,41 @@ fn is_selectable(msg: &ChatLine) -> bool {
     !matches!(msg.who, Who::System)
 }
 
-/// Jumlah baris visual satu pesan saat dirender (reply = 2 baris, biasa = 1).
-fn visual_lines(msg: &ChatLine) -> usize {
-    if parse_reply_text(&msg.text).is_some() { 2 } else { 1 }
+/// Jumlah baris visual satu pesan saat dirender pada lebar pane `width`,
+/// MEMPERHITUNGKAN word-wrap — memakai `Paragraph::line_count` (algoritma
+/// wrap yang sama persis dengan render), jadi hitungan tak pernah melenceng
+/// dari yang benar-benar tergambar. `width == 0` (viewport belum pernah
+/// dirender, mis. unit test) fallback ke heuristik lama: reply = 2, biasa = 1.
+pub(super) fn msg_visual_rows(msg: &ChatLine, width: u16) -> usize {
+    if width == 0 {
+        return if parse_reply_text(&msg.text).is_some() { 2 } else { 1 };
+    }
+    ratatui::widgets::Paragraph::new(super::ui::render_chat_line_plain(msg))
+        .wrap(ratatui::widgets::Wrap { trim: false })
+        .line_count(width)
+}
+
+/// Batas scroll maksimum: total baris visual seluruh riwayat dikurangi tinggi
+/// viewport. `chat_scroll` di atas nilai ini tidak menampilkan apa-apa lagi.
+fn max_scroll_rows(app: &App) -> usize {
+    let (w, h) = app.chat_viewport.get();
+    let total: usize = app.messages.iter().map(|m| msg_visual_rows(m, w)).sum();
+    total.saturating_sub(h as usize)
+}
+
+/// Satu-satunya jalur menambah baris chat (pengganti `app.messages.push`) —
+/// menjaga posisi viewport: bila user sedang scroll ke atas, offset ditambah
+/// setinggi pesan baru sehingga konten yang sedang dibaca TIDAK bergeser,
+/// dan pesan non-Me dihitung untuk indikator "↓ N pesan baru".
+pub(super) fn push_chat_line(app: &mut App, line: ChatLine) {
+    if app.chat_scroll > 0 {
+        let (w, _) = app.chat_viewport.get();
+        app.chat_scroll += msg_visual_rows(&line, w);
+        if !matches!(line.who, Who::Me) {
+            app.unread_below += 1;
+        }
+    }
+    app.messages.push(line);
 }
 
 /// Parse format reply: `↩ "quote"\nactual`. Mengembalikan (quote, actual) jika cocok.
@@ -663,7 +700,7 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             SessionState::Handshaking => { app.room = RoomState::Handshaking; }
             SessionState::Active => {
                 app.room = RoomState::Open;
-                app.messages.push(ChatLine::system("Sesi aman terbuka.".into()));
+                push_chat_line(app, ChatLine::system("Sesi aman terbuka.".into()));
             }
             SessionState::Closed => {
                 if app.room == RoomState::Open {
@@ -675,9 +712,10 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 app.replying_to = None;
                 app.select_reply_idx = None;
                 app.chat_scroll = 0;
+                app.unread_below = 0;
             }
         },
-        SessionEvent::Message(text) => app.messages.push(ChatLine::peer(text)),
+        SessionEvent::Message(text) => push_chat_line(app, ChatLine::peer(text)),
         SessionEvent::PeerLeft => {
             app.room = RoomState::PeerLeft;
             app.file_transfer = FileTransferUiState::None;
@@ -686,7 +724,8 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.replying_to = None;
             app.select_reply_idx = None;
             app.chat_scroll = 0;
-            app.messages.push(ChatLine::system("Peer keluar dari sesi.".into()));
+            app.unread_below = 0;
+            push_chat_line(app, ChatLine::system("Peer keluar dari sesi.".into()));
         }
         SessionEvent::Error(e) => {
             app.room = RoomState::Closed;
@@ -696,13 +735,14 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.replying_to = None;
             app.select_reply_idx = None;
             app.chat_scroll = 0;
+            app.unread_below = 0;
             app.set_notif_error(format!("Koneksi gagal: {e}"));
-            app.messages.push(ChatLine::system(format!("Error: {e}")));
+            push_chat_line(app, ChatLine::system(format!("Error: {e}")));
         }
         SessionEvent::PeerCapable { file_transfer } => {
             app.peer_ft_capable = file_transfer;
             if file_transfer {
-                app.messages.push(ChatLine::system(
+                push_chat_line(app, ChatLine::system(
                     "Peer mendukung file transfer. [Ctrl+F] untuk kirim.".into(),
                 ));
             } else {
@@ -710,14 +750,14 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 // Capability nyata yang tak menyertakan file_transfer, MAUPUN
                 // timeout negosiasi 5 detik di session task (peer protokol v1
                 // yang tak pernah kirim Capability sama sekali).
-                app.messages.push(ChatLine::system(
+                push_chat_line(app, ChatLine::system(
                     "Peer tidak mendukung file transfer (protokol lama). [Ctrl+F] dinonaktifkan.".into(),
                 ));
             }
         }
         SessionEvent::FileProgress { name, received, total } => {
             if received == 0 {
-                app.messages.push(ChatLine::system(format!("↓ Menerima '{name}'…")));
+                push_chat_line(app, ChatLine::system(format!("↓ Menerima '{name}'…")));
             }
             app.file_transfer = FileTransferUiState::Receiving { name, total, received };
         }
@@ -727,7 +767,7 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 .map(|k| k.mime_type())
                 .unwrap_or("application/octet-stream");
             let is_image = mime.starts_with("image/") && data.len() <= 10 * 1024 * 1024;
-            app.messages.push(ChatLine::system(format!(
+            push_chat_line(app, ChatLine::system(format!(
                 "↓ File diterima: '{name}' — [S] Simpan ke disk (⚠ meninggalkan jejak)  {}[T] Tolak (wipe)",
                 if is_image { "[L] Lihat (hanya RAM)  " } else { "" }
             )));
@@ -745,8 +785,8 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             };
             app.file_transfer = FileTransferUiState::None;
             match name {
-                Some(name) => app.messages.push(ChatLine::system(format!("✕ Transfer '{name}' gagal: {e}"))),
-                None => app.messages.push(ChatLine::system(format!("✕ Transfer gagal: {e}"))),
+                Some(name) => push_chat_line(app, ChatLine::system(format!("✕ Transfer '{name}' gagal: {e}"))),
+                None => push_chat_line(app, ChatLine::system(format!("✕ Transfer gagal: {e}"))),
             }
             app.set_notif_error(format!("[!] Transfer gagal: {e}"));
         }
@@ -758,7 +798,7 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
         }
         SessionEvent::FileSent { name } => {
             app.file_transfer = FileTransferUiState::None;
-            app.messages.push(ChatLine::system(format!("↑ File terkirim: '{name}'")));
+            push_chat_line(app, ChatLine::system(format!("↑ File terkirim: '{name}'")));
         }
     }
 }

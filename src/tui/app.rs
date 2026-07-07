@@ -198,8 +198,17 @@ pub(crate) struct App {
     pub pending_image_render: Option<Vec<u8>>,
 
     // ─── UX: Chat scroll + Reply ──────────────────────────────────────────
-    /// Jumlah pesan yang di-scroll ke atas dari bawah (0 = posisi bawah / terbaru).
+    /// Jumlah baris visual yang di-scroll ke atas dari bawah (0 = posisi
+    /// bawah / terbaru). Satuan = baris terminal setelah word-wrap.
     pub chat_scroll: usize,
+    /// Dimensi (width, height) viewport pesan chat, dicatat oleh
+    /// `render_chat_panel` tiap frame. `Cell` karena render menerima `&App`;
+    /// event loop single-threaded sehingga aman. Dipakai key handler untuk
+    /// hitung baris visual wrap-aware (lihat `msg_visual_rows`).
+    pub chat_viewport: std::cell::Cell<(u16, u16)>,
+    /// Jumlah pesan baru (non-Me) yang masuk saat user sedang scroll ke atas —
+    /// ditampilkan sebagai indikator "↓ N pesan baru". Reset saat kembali ke bawah.
+    pub unread_below: usize,
     /// Teks kutipan yang sedang dibalas; None jika tidak dalam mode reply.
     /// Format di wire: `↩ "quote…"\nactual_reply`
     pub replying_to: Option<String>,
@@ -299,6 +308,8 @@ impl App {
             send_file_buffer: String::new(),
             pending_image_render: None,
             chat_scroll: 0,
+            chat_viewport: std::cell::Cell::new((0, 0)),
+            unread_below: 0,
             replying_to: None,
             select_reply_idx: None,
             clipboard_clear_at: None,

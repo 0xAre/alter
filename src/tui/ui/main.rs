@@ -3,7 +3,7 @@
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::theme::{
@@ -416,52 +416,23 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     };
     f.render_widget(Paragraph::new(Line::from(title_spans)), rows[0]);
 
-    // Chat messages — dengan scroll support
-    let inner_h = rows[1].height as usize;
-    let total_msgs = app.messages.len();
-
-    // Hitung total visual lines (pesan reply = 2 baris, pesan biasa = 1 baris)
-    let total_visual: usize = app.messages.iter()
-        .map(|m| if parse_reply_text(&m.text).is_some() { 2 } else { 1 })
-        .sum();
-
-    // Clamp scroll agar tidak melebihi riwayat yang tersedia
-    let max_scroll = total_visual.saturating_sub(inner_h);
-    let effective_scroll = app.chat_scroll.min(max_scroll);
-
-    // Cari pesan mana yang harus mulai ditampilkan (dari bawah + scroll offset)
-    let mut visual_from_bottom = 0usize;
-    let mut start_msg_idx = total_msgs;
-    for (i, msg) in app.messages.iter().enumerate().rev() {
-        let msg_lines = if parse_reply_text(&msg.text).is_some() { 2 } else { 1 };
-        if visual_from_bottom >= inner_h + effective_scroll {
-            start_msg_idx = i + 1;
-            break;
-        }
-        visual_from_bottom += msg_lines;
-        if i == 0 {
-            start_msg_idx = 0;
-        }
-    }
+    // Chat messages — scroll wrap-aware. Seluruh riwayat dirender sebagai satu
+    // Paragraph, lalu digeser dengan `.scroll()` yang di ratatui diterapkan
+    // SETELAH word-wrap: pesan panjang yang ter-wrap tidak lagi mendorong
+    // pesan terbaru keluar dari layar (bug lama: hitungan mengira 1 pesan =
+    // 1 baris). `chat_scroll == 0` = selalu ter-pin ke pesan paling baru.
+    let inner = rows[1];
+    // Catat dimensi viewport supaya key handler bisa hitung baris visual.
+    app.chat_viewport.set((inner.width, inner.height));
 
     let mut lines: Vec<Line> = Vec::new();
-
-    // Indikator scroll atas — tampilkan berapa pesan di atas yang tidak terlihat
-    if effective_scroll > 0 {
-        let hidden = total_msgs.saturating_sub(start_msg_idx + inner_h);
-        lines.push(Line::from(Span::styled(
-            format!("  ↑  {} pesan lebih atas  [PageUp/PageDown]", hidden.max(effective_scroll)),
-            Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
-        )));
-    }
-
-    // Render messages dalam window
-    for (i, msg) in app.messages[start_msg_idx..].iter().enumerate() {
-        let selected = app.select_reply_idx == Some(start_msg_idx + i);
+    for (i, msg) in app.messages.iter().enumerate() {
+        let selected = app.select_reply_idx == Some(i);
         lines.extend(render_chat_line(msg, selected));
     }
 
-    // Connecting/Handshaking spinner
+    // Connecting/Handshaking spinner — ikut masuk paragraph sehingga baris
+    // tambahannya otomatis terhitung oleh line_count di bawah.
     if matches!(app.room, RoomState::Connecting | RoomState::Handshaking) {
         let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
         lines.push(Line::from(vec![
@@ -477,7 +448,45 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
         )));
     }
 
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[1]);
+    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    // line_count memakai algoritma wrap yang sama dengan render — eksak.
+    let total_visual = para.line_count(inner.width);
+    let inner_h = inner.height as usize;
+    let max_scroll = total_visual.saturating_sub(inner_h);
+    let effective_scroll = app.chat_scroll.min(max_scroll);
+    let scroll_y = total_visual
+        .saturating_sub(inner_h + effective_scroll)
+        .min(u16::MAX as usize) as u16;
+    f.render_widget(para.scroll((scroll_y, 0)), inner);
+
+    // Indikator overlay 1 baris — dirender DI ATAS paragraph (bukan sebagai
+    // baris di dalamnya) supaya tidak mengganggu perhitungan scroll.
+    if effective_scroll > 0 {
+        let top = Rect { height: 1, ..inner };
+        f.render_widget(Clear, top);
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "  ↑ riwayat  [PageUp/PageDown]  [End] ke bawah",
+                Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+            )),
+            top,
+        );
+        if app.unread_below > 0 {
+            let bottom = Rect {
+                y: inner.y + inner.height.saturating_sub(1),
+                height: 1,
+                ..inner
+            };
+            f.render_widget(Clear, bottom);
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    format!("  ↓ {} pesan baru — [End] ke bawah", app.unread_below),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                )),
+                bottom,
+            );
+        }
+    }
 
     // rows[2]: FT status, mode pilih-pesan, atau reply context
     let ft_line = if app.select_reply_idx.is_some() {
@@ -561,6 +570,15 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
         ))
     };
     f.render_widget(Paragraph::new(input_line), rows[4]);
+}
+
+/// Varian netral `render_chat_line` untuk keperluan PENGHITUNGAN baris visual
+/// (bukan render) — dipanggil `msg_visual_rows` di chat.rs. Argumen dekoratif
+/// (seleksi, dsb.) tidak mengubah lebar kolom, jadi hasil hitung wrap identik.
+pub(in crate::tui) fn render_chat_line_plain(
+    line: &super::super::types::ChatLine,
+) -> Vec<Line<'_>> {
+    render_chat_line(line, false)
 }
 
 pub(super) fn render_chat_line(line: &super::super::types::ChatLine, selected: bool) -> Vec<Line<'_>> {
