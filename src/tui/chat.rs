@@ -11,7 +11,7 @@ use crate::transport::{self, LanMode};
 
 use super::app::App;
 use super::contact::{persist_contacts, copy_invite, trigger_service_launch};
-use super::types::{ChatLine, FileTransferUiState, Mode, RoomState, Who};
+use super::types::{ChatLine, FileTransferUiState, Mode, RoomPage, RoomState, Who};
 
 pub(super) fn handle_main_key(
     app: &mut App,
@@ -19,6 +19,19 @@ pub(super) fn handle_main_key(
     ev_rx: &mut Option<mpsc::UnboundedReceiver<SessionEvent>>,
     key: KeyEvent,
 ) -> bool {
+    // Urutan intercept (yang lebih atas menang):
+    // halaman-tunggu → modal file → prompt buram → pilih-reply → cari → Mode.
+    //
+    // UX-06: halaman 2 "ruang tunggu" aktif — layar netral; SEMUA tombol mati
+    // kecuali Tab/Esc untuk kembali ke chat. Paling atas supaya modal file
+    // dkk. tidak bereaksi tak terlihat selagi halaman netral tampil.
+    if app.mode == Mode::InRoom && app.room_page == RoomPage::Waiting {
+        if matches!(key.code, KeyCode::Tab | KeyCode::Esc) {
+            app.room_page = RoomPage::Chat;
+            app.page_unread = 0;
+        }
+        return false;
+    }
     // FT-01: intercept [s/l/t] saat modal "file diterima" aktif, apapun mode-nya.
     if matches!(&app.file_transfer, FileTransferUiState::Received { .. }) {
         return handle_received_file_key(app, out_tx, key);
@@ -220,6 +233,10 @@ pub(super) fn handle_main_key(
                 KeyCode::Home => {
                     app.chat_scroll = max_scroll_rows(app);
                 }
+                // UX-06: pindah ke halaman 2 (ruang tunggu netral).
+                KeyCode::Tab => {
+                    app.room_page = RoomPage::Waiting;
+                }
                 KeyCode::Char(c)
                     // Batas 512 karakter untuk pesan chat
                     if app.input.len() < MAX_INPUT_LEN => {
@@ -291,6 +308,8 @@ fn start_connection(
     app.blur_synced = false;
     app.blur_prompt_open = false;
     app.peer_blur_capable = false;
+    app.room_page = RoomPage::Chat;
+    app.page_unread = 0;
 
     let my_fp = keys.fingerprint.clone();
     let target_fp = contacts::fingerprint(&contact.ed25519_pub);
@@ -453,6 +472,8 @@ fn leave_room(
     app.blur_synced = false;
     app.blur_prompt_open = false;
     app.peer_blur_capable = false;
+    app.room_page = RoomPage::Chat;
+    app.page_unread = 0;
     app.set_notif_info("Keluar dari sesi. Riwayat dibuang.");
 }
 
@@ -822,6 +843,10 @@ pub(super) fn push_chat_line(app: &mut App, line: ChatLine) {
         if !matches!(line.who, Who::Me) {
             app.unread_below += 1;
         }
+    }
+    // UX-06: hitung pesan masuk selagi user berada di halaman ruang tunggu.
+    if app.room_page == RoomPage::Waiting && !matches!(line.who, Who::Me) {
+        app.page_unread += 1;
     }
     app.messages.push(line);
 }

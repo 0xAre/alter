@@ -66,6 +66,15 @@ pub(crate) enum FileTransferUiState {
     Received  { name: String, data: Vec<u8>, is_image: bool },
 }
 
+/// UX-06: halaman di dalam room. `Chat` = ruang chat bersama; `Waiting` =
+/// halaman 2 "ruang tunggu" netral yang tidak terlihat seperti aplikasi chat
+/// (dipakai mis. selagi menunggu balasan). Perpindahan manual via Tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoomPage {
+    Chat,
+    Waiting,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RoomState {
     None,

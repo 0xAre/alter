@@ -16,8 +16,8 @@ use crate::transport::obfs4::Obfs4Status;
 use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use super::types::{
-    ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomState, Screen,
-    UnlockComputed,
+    ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomPage,
+    RoomState, Screen, UnlockComputed,
 };
 
 /// Material identitas milik sendiri (tersedia setelah unlock).
@@ -216,6 +216,14 @@ pub(crate) struct App {
     /// untuk dibalas" (Ctrl+R). None = mode pilih tidak aktif.
     pub select_reply_idx: Option<usize>,
 
+    // ─── UX: Halaman ruang tunggu (Tab) ───────────────────────────────────
+    /// Halaman aktif di dalam room: Chat (default) atau Waiting (halaman 2
+    /// netral). Perpindahan manual via Tab; tidak pernah otomatis.
+    pub room_page: RoomPage,
+    /// Jumlah pesan masuk (non-Me) selagi user berada di halaman Waiting —
+    /// ditampilkan sebagai indikator kecil di pojok halaman.
+    pub page_unread: usize,
+
     // ─── UX: Mode buram (Ctrl+B) ──────────────────────────────────────────
     /// True saat mode buram aktif: semua pesan kecuali beberapa yang terbaru
     /// (BLUR_KEEP_RECENT) diredupkan — anti shoulder-surf.
@@ -334,6 +342,8 @@ impl App {
             unread_below: 0,
             replying_to: None,
             select_reply_idx: None,
+            room_page: RoomPage::Chat,
+            page_unread: 0,
             blur_enabled: false,
             blur_synced: false,
             blur_prompt_open: false,

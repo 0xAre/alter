@@ -10,7 +10,8 @@ use super::theme::{
     ACCENT, DIM, ERROR, HEADER_MOTIF, SPINNER, SPINNER_LEN, SUCCESS, TEXT, WARNING,
 };
 use super::helpers::{
-    footer_hint, format_fingerprint, format_fingerprint_short, render_footer, truncate_nick,
+    centered_rect_abs, d, footer_hint, format_fingerprint, format_fingerprint_short, k,
+    render_footer, truncate_nick,
 };
 use super::modals::{
     render_add_contact_modal, render_blur_scope_modal, render_confirm_large_modal,
@@ -18,11 +19,19 @@ use super::modals::{
     render_rename_contact_modal, render_send_file_modal,
 };
 use super::super::app::App;
-use super::super::types::{FileTransferUiState, Mode, NotifLevel, RoomState, Who};
+use super::super::types::{FileTransferUiState, Mode, NotifLevel, RoomPage, RoomState, Who};
 use super::super::chat::{parse_reply_text, BLUR_KEEP_RECENT};
 
 pub(super) fn render_main(f: &mut Frame, app: &App) {
     let area = f.area();
+
+    // UX-06: halaman 2 "ruang tunggu" mengambil alih SELURUH layar — tanpa
+    // header, sidebar kontak, nama peer, isi pesan, modal, maupun notifikasi.
+    // Sidebar+header yang tetap tampil akan tetap terlihat seperti aplikasi chat.
+    if app.mode == Mode::InRoom && app.room_page == RoomPage::Waiting {
+        render_waiting_page(f, app, area);
+        return;
+    }
 
     // Layout vertikal: header | separator | body | footer
     let chunks = Layout::default()
@@ -71,6 +80,50 @@ pub(super) fn render_main(f: &mut Frame, app: &App) {
     if app.blur_prompt_open {
         render_blur_scope_modal(f, app, area);
     }
+}
+
+/// UX-06: halaman 2 "ruang tunggu" — layar netral kalem berisi ornamen belah
+/// ketupat kecil saja. Tidak ada nama peer, isi pesan, atau elemen yang
+/// terlihat seperti aplikasi chat. Indikator `◆ n` kecil di pojok kanan bawah
+/// menandai ada pesan masuk selagi di halaman ini.
+fn render_waiting_page(f: &mut Frame, app: &App, area: Rect) {
+    f.render_widget(Clear, area);
+
+    let card = centered_rect_abs(16, 5, area);
+    let lines = vec![
+        Line::from(Span::styled("◇", Style::default().fg(DIM))),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("◇ ", Style::default().fg(DIM)),
+            Span::styled("◆", Style::default().fg(ACCENT)),
+            Span::styled(" ◇", Style::default().fg(DIM)),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled("◇", Style::default().fg(DIM))),
+    ];
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), card);
+
+    // Indikator pesan baru — kecil, tanpa label, pojok kanan bawah.
+    if app.page_unread > 0 {
+        let w = 12u16.min(area.width);
+        let corner = Rect {
+            x: area.x + area.width.saturating_sub(w),
+            y: area.y + area.height.saturating_sub(2),
+            width: w,
+            height: 1,
+        };
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                format!("◆ {} ", app.page_unread),
+                Style::default().fg(ACCENT),
+            ))
+            .alignment(Alignment::Right),
+            corner,
+        );
+    }
+
+    // Hint sengaja seminimal mungkin.
+    render_footer(f, area, Line::from(vec![d(" "), k("[Tab]")]));
 }
 
 pub(super) fn render_separator(f: &mut Frame, area: Rect) {

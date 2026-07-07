@@ -168,6 +168,9 @@ VAULT v2 (4096 B)
 | `PageUp` / `PageDown` | Room | Scroll riwayat chat |
 | `End` / `Home` | Room | Lompat ke pesan terbaru / teratas |
 | `Ctrl+R` | Room | Reply — pilih pesan mana pun dengan `↑`/`↓`, `Enter` konfirmasi |
+| `Ctrl+S` | Room | Cari pesan — ketik query, `↑`/`↓` lompat antar match |
+| `Ctrl+B` | Room | Mode buram — redupkan semua pesan kecuali 3 terbaru (`[L]` lokal / `[B]` kedua sisi). Catatan: `Ctrl+B` adalah prefix tmux — lepas prefix dulu bila di dalam tmux |
+| `Tab` | Room | Halaman 2 (ruang tunggu netral) — `Tab`/`Esc` kembali ke chat |
 | `Ctrl+F` | Room | Kirim file |
 | `[S]` / `[L]` / `[T]` | File diterima | Simpan / Lihat inline / Tolak |
 | `Esc` | Room | Keluar room (riwayat dibuang) |
