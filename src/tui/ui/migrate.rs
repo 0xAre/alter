@@ -30,7 +30,7 @@ pub(super) fn render_migrate(f: &mut Frame, app: &App) {
             Style::default().fg(TEXT),
         )),
         Line::from(Span::styled(
-            "Identitas ALTER dipertahankan; isi PM decoy lama di-reset.",
+            "Identitas dipertahankan; isi PM decoy lama di-reset.",
             Style::default().fg(DIM),
         )),
         Line::from(""),

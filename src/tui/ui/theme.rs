@@ -2,22 +2,21 @@
 
 use ratatui::style::Color;
 
-// ─── ASCII logo ───────────────────────────────────────────────────────────────
+// ─── Logo belah ketupat ───────────────────────────────────────────────────────
+// Tanpa wordmark: nama aplikasi sengaja tidak muncul di chrome UI mana pun
+// (penyamaran — layar yang terlihat sekilas tidak mengungkap aplikasi apa ini).
+// Tetap 6 baris agar perhitungan tinggi kartu di auth.rs tidak berubah.
 pub(super) const LOGO: &[&str] = &[
-    "   █████╗ ██╗  ████████╗███████╗██████╗ ",
-    "  ██╔══██╗██║  ╚══██╔══╝██╔════╝██╔══██╗",
-    "  ███████║██║     ██║   █████╗  ██████╔╝ ",
-    "  ██╔══██║██║     ██║   ██╔══╝  ██╔══██╗ ",
-    "  ██║  ██║███████╗██║   ███████╗██║  ██║ ",
-    "  ╚═╝  ╚═╝╚══════╝╚═╝   ╚══════╝╚═╝  ╚═╝",
+    "     ▄██▄     ",
+    "   ▄██████▄   ",
+    " ▄██████████▄ ",
+    " ▀██████████▀ ",
+    "   ▀██████▀   ",
+    "     ▀██▀     ",
 ];
 
-// Versi ringkas 3 baris untuk header utama
-pub(super) const LOGO_SMALL: &[&str] = &[
-    "▄▀█ █   ▀█▀ ██▀ █▀█",
-    "█▀█ █    █  █▄▄ █▀▄",
-    "▀ ▀ ▀▀▀  ▀  ▀▀▀ ▀ ▀",
-];
+/// Motif belah ketupat ringkas untuk header layar utama — tanpa teks.
+pub(super) const HEADER_MOTIF: &str = "◆";
 
 // ─── Color palette ────────────────────────────────────────────────────────────
 pub(super) const ACCENT: Color = Color::LightCyan;

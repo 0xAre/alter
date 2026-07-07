@@ -50,7 +50,7 @@ fn render_too_small(f: &mut Frame, area: ratatui::layout::Rect) {
     f.render_widget(Clear, area);
     let lines = vec![
         Line::from(""),
-        Line::from(Span::styled("ALTER", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled("◆", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
         Line::from(""),
         Line::from(Span::styled(
             format!("Terminal terlalu kecil. Minimal {}×{} karakter.", MIN_WIDTH, MIN_HEIGHT),

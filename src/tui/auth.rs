@@ -65,7 +65,7 @@ pub(super) fn compute_unlock(bytes: Vec<u8>, passphrase: &[u8]) -> UnlockCompute
             match vault::open_v2(&v2, passphrase) {
                 vault::VaultOpenResult::AlterMode(bundle) => UnlockComputed::NeedsMigration(bundle),
                 _ => UnlockComputed::Err(
-                    "Vault format lama. Masuk dengan passphrase ALTER untuk migrasi ke format baru.".into(),
+                    "Vault format lama. Masuk dengan passphrase utama untuk migrasi ke format baru.".into(),
                 ),
             }
         }
@@ -152,7 +152,7 @@ pub(super) fn handle_create_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Enter => match app.create_phase {
             CreatePhase::AlterPass => {
                 if app.pass_input.is_empty() {
-                    app.auth_error = Some("Passphrase ALTER tidak boleh kosong.".into());
+                    app.auth_error = Some("Passphrase utama tidak boleh kosong.".into());
                 } else {
                     app.auth_error = None;
                     app.create_phase = CreatePhase::AlterConfirm;
@@ -160,7 +160,7 @@ pub(super) fn handle_create_key(app: &mut App, key: KeyEvent) -> bool {
             }
             CreatePhase::AlterConfirm => {
                 if app.pass_confirm != app.pass_input {
-                    app.auth_error = Some("Passphrase ALTER tidak cocok. Ulangi.".into());
+                    app.auth_error = Some("Passphrase utama tidak cocok. Ulangi.".into());
                     app.pass_input.zeroize();
                     app.pass_confirm.zeroize();
                     app.create_phase = CreatePhase::AlterPass;
@@ -175,7 +175,7 @@ pub(super) fn handle_create_key(app: &mut App, key: KeyEvent) -> bool {
                     app.auth_error = Some("Passphrase PM tidak boleh kosong.".into());
                 } else if app.pm_pass_input == app.pass_input {
                     app.auth_error = Some(
-                        "Passphrase PM tidak boleh sama dengan passphrase ALTER.".into(),
+                        "Passphrase PM tidak boleh sama dengan passphrase utama.".into(),
                     );
                 } else {
                     app.auth_error = None;
@@ -305,7 +305,7 @@ pub(super) fn handle_migrate_key(app: &mut App, key: KeyEvent) -> bool {
                     app.auth_error = Some("Passphrase PM tidak boleh kosong.".into());
                 } else if app.pm_pass_input == app.pass_input {
                     app.auth_error = Some(
-                        "Passphrase PM tidak boleh sama dengan passphrase ALTER.".into(),
+                        "Passphrase PM tidak boleh sama dengan passphrase utama.".into(),
                     );
                 } else {
                     app.auth_error = None;

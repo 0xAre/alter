@@ -79,8 +79,8 @@ pub(super) fn render_auth(f: &mut Frame, app: &App) {
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(""));
-        // Fase 1 & 2: ALTER passphrase
-        lines.push(Line::from(Span::styled("— passphrase ALTER (rahasia) —", Style::default().fg(DIM))));
+        // Fase 1 & 2: passphrase utama (slot ALTER)
+        lines.push(Line::from(Span::styled("— passphrase utama (rahasia) —", Style::default().fg(DIM))));
         lines.push(create_field("Passphrase", app.pass_input.len(), field_state(step_no, 1)));
         lines.push(create_field("Konfirmasi", app.pass_confirm.len(), field_state(step_no, 2)));
         lines.push(Line::from(""));
@@ -110,8 +110,8 @@ pub(super) fn render_auth(f: &mut Frame, app: &App) {
         // diketik sekarang, bukan sekadar melihat 4 field statis.
         use CreatePhase::*;
         let instr = match app.create_phase {
-            AlterPass    => "Ketik passphrase ALTER (rahasia utama) → Enter.",
-            AlterConfirm => "Ketik ulang passphrase ALTER untuk konfirmasi → Enter.",
+            AlterPass    => "Ketik passphrase utama (rahasia) → Enter.",
+            AlterConfirm => "Ketik ulang passphrase utama untuk konfirmasi → Enter.",
             PmPass       => "Ketik passphrase Password Manager (decoy), harus beda → Enter.",
             PmConfirm    => "Ketik ulang passphrase decoy untuk konfirmasi → Enter.",
         };
@@ -213,7 +213,7 @@ fn render_kdf_spinner(f: &mut Frame, app: &App, headline: &str, detail: &str) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(DIM))
-                .title(Span::styled(" ALTER ", Style::default().fg(ACCENT))),
+                .title(Span::styled(" ◆ ", Style::default().fg(ACCENT))),
         ),
         card,
     );
@@ -273,12 +273,12 @@ pub(super) fn render_onboard(f: &mut Frame, _app: &App) {
     let mut lines = render_logo_lines();
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Selamat datang di ALTER",
+        "Selamat datang",
         Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Baca sebelum mulai — ALTER berbeda:",
+        "Baca sebelum mulai — aplikasi ini berbeda:",
         Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(""));
@@ -329,7 +329,7 @@ pub(super) fn render_onboard(f: &mut Frame, _app: &App) {
     ]));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Ini bukan keterbatasan — ini adalah identitas ALTER.",
+        "Ini bukan keterbatasan — ini memang dirancang begitu.",
         Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
     )));
 

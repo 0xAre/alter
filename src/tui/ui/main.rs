@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::theme::{
-    ACCENT, DIM, ERROR, LOGO_SMALL, SPINNER, SPINNER_LEN, SUCCESS, TEXT, WARNING,
+    ACCENT, DIM, ERROR, HEADER_MOTIF, SPINNER, SPINNER_LEN, SUCCESS, TEXT, WARNING,
 };
 use super::helpers::{
     footer_hint, format_fingerprint, format_fingerprint_short, render_footer, truncate_nick,
@@ -28,7 +28,7 @@ pub(super) fn render_main(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(4), // header (3 logo + 1 status bar)
+            Constraint::Length(2), // header (1 motif + 1 status bar)
             Constraint::Length(1), // separator line
             Constraint::Min(3),    // body
             Constraint::Length(1), // footer
@@ -79,26 +79,19 @@ pub(super) fn render_separator(f: &mut Frame, area: Rect) {
 }
 
 pub(super) fn render_header(f: &mut Frame, app: &App, area: Rect) {
-    // Bagi header: blok logo (3 baris) | status bar (1 baris)
+    // Bagi header: motif belah ketupat (1 baris) | status bar (1 baris)
     let vrows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Length(1)])
+        .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    // ── Logo block (3 baris) ──────────────────────────────────────────────────
-    let logo_lines: Vec<Line> = LOGO_SMALL
-        .iter()
-        .map(|row| {
-            Line::from(vec![
-                Span::styled(" ", Style::default()),
-                Span::styled(
-                    *row,
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                ),
-            ])
-        })
-        .collect();
-    f.render_widget(Paragraph::new(logo_lines), vrows[0]);
+    // ── Motif (1 baris) — tanpa wordmark, hanya ornamen belah ketupat ────────
+    let motif = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(HEADER_MOTIF, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(" ◇", Style::default().fg(DIM)),
+    ]);
+    f.render_widget(Paragraph::new(motif), vrows[0]);
 
     // ── Status bar: [pill transport]   <status sesi>            fingerprint ──────
     let fp_short = app

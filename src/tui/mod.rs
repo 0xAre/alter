@@ -98,7 +98,7 @@ pub async fn run(
             image_data.zeroize(); // ZERO-5: wipe plaintext gambar setelah dirender
             {
                 use std::io::Write as _;
-                print!("\r\n\r\n  Tekan sembarang tombol untuk kembali ke ALTER...\r\n");
+                print!("\r\n\r\n  Tekan sembarang tombol untuk kembali...\r\n");
                 let _ = std::io::stdout().flush();
             }
             // Tunggu satu key dari input thread (tetap raw mode, tidak perlu ganti)
