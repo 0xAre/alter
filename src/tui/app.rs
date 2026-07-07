@@ -216,6 +216,18 @@ pub(crate) struct App {
     /// untuk dibalas" (Ctrl+R). None = mode pilih tidak aktif.
     pub select_reply_idx: Option<usize>,
 
+    // ─── UX: Mode buram (Ctrl+B) ──────────────────────────────────────────
+    /// True saat mode buram aktif: semua pesan kecuali beberapa yang terbaru
+    /// (BLUR_KEEP_RECENT) diredupkan — anti shoulder-surf.
+    pub blur_enabled: bool,
+    /// True bila mode buram disinkronkan dengan peer (berlaku kedua sisi,
+    /// via frame TYPE_BLUR). False = hanya perangkat ini.
+    pub blur_synced: bool,
+    /// True saat prompt pilihan cakupan ([L] lokal / [B] berdua) terbuka.
+    pub blur_prompt_open: bool,
+    /// True bila peer mengumumkan dukungan "blur" saat capability negotiation.
+    pub peer_blur_capable: bool,
+
     // ─── UX: Cari pesan (Ctrl+S) ──────────────────────────────────────────
     /// True saat mode cari aktif — semua ketikan diarahkan ke `search_query`.
     pub search_active: bool,
@@ -322,6 +334,10 @@ impl App {
             unread_below: 0,
             replying_to: None,
             select_reply_idx: None,
+            blur_enabled: false,
+            blur_synced: false,
+            blur_prompt_open: false,
+            peer_blur_capable: false,
             search_active: false,
             search_query: String::new(),
             search_matches: Vec::new(),

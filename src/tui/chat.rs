@@ -27,6 +27,10 @@ pub(super) fn handle_main_key(
     if matches!(&app.file_transfer, FileTransferUiState::ConfirmLarge(..)) {
         return handle_confirm_large_key(app, key);
     }
+    // UX-05: intercept [L/B/Esc] saat prompt cakupan mode buram terbuka.
+    if app.blur_prompt_open {
+        return handle_blur_prompt_key(app, out_tx, key);
+    }
     // Reply UX-02: mode "pilih pesan untuk dibalas" (Ctrl+R) aktif — intercept
     // semua input, hanya [↑/↓/Enter/Esc] yang berarti di sini.
     if let Some(idx) = app.select_reply_idx {
@@ -159,6 +163,23 @@ pub(super) fn handle_main_key(
                 }
                 return false;
             }
+            // UX-05: Ctrl+B toggle mode buram (pesan lama diredupkan).
+            // Saat mengaktifkan, buka prompt cakupan [L] lokal / [B] berdua.
+            if key.code == KeyCode::Char('b') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                if app.blur_enabled {
+                    app.blur_enabled = false;
+                    if app.blur_synced && app.room == RoomState::Open {
+                        if let Some(tx) = out_tx.as_ref() {
+                            let _ = tx.send(SessionCmd::Blur(false));
+                        }
+                    }
+                    app.blur_synced = false;
+                    push_chat_line(app, ChatLine::system("Mode buram dimatikan.".into()));
+                } else {
+                    app.blur_prompt_open = true;
+                }
+                return false;
+            }
             // UX-04: Ctrl+S buka mode cari pesan. Sengaja tidak dibatasi
             // RoomState::Open — riwayat tetap bisa dicari setelah peer keluar.
             // Aman dari XOFF: raw mode crossterm mematikan flow control IXON,
@@ -265,6 +286,11 @@ fn start_connection(
     app.search_matches.clear();
     app.search_cursor = 0;
     app.unread_below = 0;
+    // Sesi baru = negosiasi ulang; mode buram mulai dari non-aktif.
+    app.blur_enabled = false;
+    app.blur_synced = false;
+    app.blur_prompt_open = false;
+    app.peer_blur_capable = false;
 
     let my_fp = keys.fingerprint.clone();
     let target_fp = contacts::fingerprint(&contact.ed25519_pub);
@@ -423,6 +449,10 @@ fn leave_room(
     app.search_query.clear();
     app.search_matches.clear();
     app.search_cursor = 0;
+    app.blur_enabled = false;
+    app.blur_synced = false;
+    app.blur_prompt_open = false;
+    app.peer_blur_capable = false;
     app.set_notif_info("Keluar dari sesi. Riwayat dibuang.");
 }
 
@@ -631,6 +661,48 @@ fn is_selectable(msg: &ChatLine) -> bool {
 // UX-04: batas panjang query pencarian.
 const MAX_SEARCH_LEN: usize = 64;
 
+// UX-05: jumlah pesan terbaru yang TETAP jelas saat mode buram aktif.
+pub(in crate::tui) const BLUR_KEEP_RECENT: usize = 3;
+
+/// Handler prompt cakupan mode buram (Ctrl+B saat non-aktif): [L] hanya
+/// perangkat ini, [B] kedua sisi (kirim frame TYPE_BLUR ke peer), [Esc] batal.
+fn handle_blur_prompt_key(
+    app: &mut App,
+    out_tx: &Option<mpsc::UnboundedSender<SessionCmd>>,
+    key: KeyEvent,
+) -> bool {
+    match key.code {
+        KeyCode::Char('l') | KeyCode::Char('L') => {
+            app.blur_prompt_open = false;
+            app.blur_enabled = true;
+            app.blur_synced = false;
+            push_chat_line(app, ChatLine::system("Mode buram aktif (hanya perangkat ini).".into()));
+        }
+        KeyCode::Char('b') | KeyCode::Char('B') => {
+            app.blur_prompt_open = false;
+            app.blur_enabled = true;
+            if app.room == RoomState::Open && app.peer_blur_capable {
+                app.blur_synced = true;
+                if let Some(tx) = out_tx.as_ref() {
+                    let _ = tx.send(SessionCmd::Blur(true));
+                }
+                push_chat_line(app, ChatLine::system("Mode buram aktif untuk kalian berdua.".into()));
+            } else {
+                // Peer lama (tanpa dukungan blur) atau sesi tak lagi terbuka —
+                // fallback ke buram lokal saja, beri tahu eksplisit.
+                app.blur_synced = false;
+                app.set_notif_warn("[!] Peer belum mendukung mode buram — diaktifkan lokal saja.");
+                push_chat_line(app, ChatLine::system("Mode buram aktif (hanya perangkat ini).".into()));
+            }
+        }
+        KeyCode::Esc => {
+            app.blur_prompt_open = false;
+        }
+        _ => {}
+    }
+    false
+}
+
 /// Handler key saat mode cari pesan (Ctrl+S) aktif: ketik/Backspace mengedit
 /// query (match dihitung ulang live, lompat ke match terbaru), [↑/↓] pindah
 /// ke match lebih lama/baru, [Enter/Esc] tutup (viewport dibiarkan di tempat).
@@ -829,6 +901,11 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 app.file_transfer = FileTransferUiState::None;
                 app.send_file_buffer.clear();
                 app.peer_ft_capable = false;
+                // Buram tetap sesuai pilihan lokal (riwayat masih di layar),
+                // tapi status sinkron/prompt/capability peer sudah tak berlaku.
+                app.peer_blur_capable = false;
+                app.blur_synced = false;
+                app.blur_prompt_open = false;
                 app.replying_to = None;
                 app.select_reply_idx = None;
                 app.chat_scroll = 0;
@@ -841,6 +918,9 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.file_transfer = FileTransferUiState::None;
             app.send_file_buffer.clear();
             app.peer_ft_capable = false;
+            app.peer_blur_capable = false;
+            app.blur_synced = false;
+            app.blur_prompt_open = false;
             app.replying_to = None;
             app.select_reply_idx = None;
             app.chat_scroll = 0;
@@ -852,6 +932,9 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.file_transfer = FileTransferUiState::None;
             app.send_file_buffer.clear();
             app.peer_ft_capable = false;
+            app.peer_blur_capable = false;
+            app.blur_synced = false;
+            app.blur_prompt_open = false;
             app.replying_to = None;
             app.select_reply_idx = None;
             app.chat_scroll = 0;
@@ -859,8 +942,21 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.set_notif_error(format!("Koneksi gagal: {e}"));
             push_chat_line(app, ChatLine::system(format!("Error: {e}")));
         }
-        SessionEvent::PeerCapable { file_transfer } => {
+        SessionEvent::PeerBlur(on) => {
+            // UX-05: peer mengubah mode buram untuk kedua sisi.
+            app.blur_enabled = on;
+            app.blur_synced = on;
+            if on {
+                push_chat_line(app, ChatLine::system(
+                    "Peer mengaktifkan mode buram untuk kalian berdua.".into(),
+                ));
+            } else {
+                push_chat_line(app, ChatLine::system("Peer mematikan mode buram.".into()));
+            }
+        }
+        SessionEvent::PeerCapable { file_transfer, blur } => {
             app.peer_ft_capable = file_transfer;
+            app.peer_blur_capable = blur;
             if file_transfer {
                 push_chat_line(app, ChatLine::system(
                     "Peer mendukung file transfer. [Ctrl+F] untuk kirim.".into(),

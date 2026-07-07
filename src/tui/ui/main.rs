@@ -13,13 +13,13 @@ use super::helpers::{
     footer_hint, format_fingerprint, format_fingerprint_short, render_footer, truncate_nick,
 };
 use super::modals::{
-    render_add_contact_modal, render_confirm_large_modal, render_delete_confirm,
-    render_file_received_modal, render_invite_popup, render_rename_contact_modal,
-    render_send_file_modal,
+    render_add_contact_modal, render_blur_scope_modal, render_confirm_large_modal,
+    render_delete_confirm, render_file_received_modal, render_invite_popup,
+    render_rename_contact_modal, render_send_file_modal,
 };
 use super::super::app::App;
 use super::super::types::{FileTransferUiState, Mode, NotifLevel, RoomState, Who};
-use super::super::chat::parse_reply_text;
+use super::super::chat::{parse_reply_text, BLUR_KEEP_RECENT};
 
 pub(super) fn render_main(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -67,6 +67,9 @@ pub(super) fn render_main(f: &mut Frame, app: &App) {
     }
     if matches!(&app.file_transfer, FileTransferUiState::ConfirmLarge(..)) {
         render_confirm_large_modal(f, app, area);
+    }
+    if app.blur_prompt_open {
+        render_blur_scope_modal(f, app, area);
     }
 }
 
@@ -379,7 +382,7 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     } else {
         ("○", Style::default().fg(DIM))
     };
-    let title_spans: Vec<Span> = match app.room {
+    let mut title_spans: Vec<Span> = match app.room {
         RoomState::Open => vec![
             Span::styled("SESI", Style::default().fg(DIM)),
             Span::styled("  ·  ", Style::default().fg(DIM)),
@@ -407,6 +410,11 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("SESI", Style::default().fg(DIM)),
         ],
     };
+    // UX-05: badge status mode buram di baris judul sesi.
+    if app.blur_enabled {
+        let label = if app.blur_synced { "  ≈ buram (berdua)" } else { "  ≈ buram" };
+        title_spans.push(Span::styled(label, Style::default().fg(DIM)));
+    }
     f.render_widget(Paragraph::new(Line::from(title_spans)), rows[0]);
 
     // Chat messages — scroll wrap-aware. Seluruh riwayat dirender sebagai satu
@@ -434,7 +442,10 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
     for (i, msg) in app.messages.iter().enumerate() {
         let selected = app.select_reply_idx == Some(i) || current_match == Some(i);
-        lines.extend(render_chat_line(msg, selected, query));
+        // UX-05: mode buram — semua pesan kecuali BLUR_KEEP_RECENT terbaru
+        // diredupkan (style-only, tidak mempengaruhi hitungan wrap).
+        let dim = app.blur_enabled && i + BLUR_KEEP_RECENT < app.messages.len();
+        lines.extend(render_chat_line(msg, selected, query, dim));
     }
 
     // Connecting/Handshaking spinner — ikut masuk paragraph sehingga baris
@@ -599,7 +610,7 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
 pub(in crate::tui) fn render_chat_line_plain(
     line: &super::super::types::ChatLine,
 ) -> Vec<Line<'static>> {
-    render_chat_line(line, false, None)
+    render_chat_line(line, false, None, false)
 }
 
 /// Pecah `text` menjadi span-span dengan semua kemunculan `query` disorot
@@ -636,7 +647,15 @@ pub(super) fn render_chat_line(
     line: &super::super::types::ChatLine,
     selected: bool,
     query: Option<&str>,
+    dim: bool,
 ) -> Vec<Line<'static>> {
+    // UX-05: mode buram — semua style dasar diredupkan (fg DIM + modifier DIM).
+    // Highlight pencarian TIDAK ikut diredupkan (diterapkan di atas base style)
+    // supaya match tetap bisa ditemukan di area buram. Style-only: lebar kolom
+    // tak berubah, hitungan wrap tetap identik dengan render_chat_line_plain.
+    let dim_style = Style::default().fg(DIM).add_modifier(Modifier::DIM);
+    let sd = |s: Style| if dim { dim_style } else { s };
+
     // Reply UX-02: baris pertama diberi marker "▸" saat pesan ini sedang
     // disorot dalam mode pilih-pesan (Ctrl+R), pengganti indent 2-spasi biasa.
     let marker = if selected {
@@ -653,15 +672,15 @@ pub(super) fn render_chat_line(
             Who::System => ("  ·  ", Style::default().fg(DIM), Style::default().fg(DIM)),
         };
         // Baris 1: marker seleksi + kutipan (dim, italic)
-        let mut quote_spans = vec![marker, Span::styled("   ╷ ", Style::default().fg(DIM))];
+        let mut quote_spans = vec![marker, Span::styled("   ╷ ", sd(Style::default().fg(DIM)))];
         quote_spans.extend(spans_with_highlight(
             quote,
-            Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+            sd(Style::default().fg(DIM).add_modifier(Modifier::ITALIC)),
             query,
         ));
         // Baris 2: actual reply
-        let mut actual_spans = vec![Span::styled(arrow, arrow_style)];
-        actual_spans.extend(spans_with_highlight(actual, text_style, query));
+        let mut actual_spans = vec![Span::styled(arrow, sd(arrow_style))];
+        actual_spans.extend(spans_with_highlight(actual, sd(text_style), query));
         return vec![Line::from(quote_spans), Line::from(actual_spans)];
     }
 
@@ -670,27 +689,27 @@ pub(super) fn render_chat_line(
         Who::Me => {
             let mut spans = vec![
                 marker,
-                Span::styled("→ ", Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD)),
+                Span::styled("→ ", sd(Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD))),
             ];
-            spans.extend(spans_with_highlight(&line.text, Style::default().fg(SUCCESS), query));
+            spans.extend(spans_with_highlight(&line.text, sd(Style::default().fg(SUCCESS)), query));
             Line::from(spans)
         }
         Who::Peer => {
             let mut spans = vec![
                 marker,
-                Span::styled("← ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled("← ", sd(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
             ];
-            spans.extend(spans_with_highlight(&line.text, Style::default(), query));
+            spans.extend(spans_with_highlight(&line.text, sd(Style::default()), query));
             Line::from(spans)
         }
         Who::System => {
             let mut spans = vec![
                 marker,
-                Span::styled(" ·  ", Style::default().fg(DIM).add_modifier(Modifier::ITALIC)),
+                Span::styled(" ·  ", sd(Style::default().fg(DIM).add_modifier(Modifier::ITALIC))),
             ];
             spans.extend(spans_with_highlight(
                 &line.text,
-                Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+                sd(Style::default().fg(DIM).add_modifier(Modifier::ITALIC)),
                 query,
             ));
             Line::from(spans)

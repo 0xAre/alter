@@ -31,18 +31,23 @@ pub enum SessionCmd {
     /// (pilihan [T] di modal). Kirim TYPE_CANCEL agar pengirim tahu file
     /// dibuang, bukan diam-diam tanpa notifikasi ke pihak lain.
     RejectFile,
+    /// UX-05: sinkron mode buram ke peer — true = aktif untuk kedua sisi.
+    Blur(bool),
 }
 
 // FT-01: byte pertama setiap frame post-handshake menentukan tipe konten.
 const TYPE_TEXT: u8 = 0x00; // chat plaintext
 const TYPE_CAP:  u8 = 0x05; // capability negotiation
+const TYPE_BLUR: u8 = 0x06; // UX-05: sinkron mode buram (payload 1 byte on/off)
 
 /// Batas waktu penyelesaian handshake Noise. Mencegah slowloris: peer yang
 /// membuka koneksi lalu diam (tidak pernah mengirim message handshake) tidak
 /// boleh menahan task + buffer selamanya (DoS-3). Cukup longgar untuk latensi Tor.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
-const CAP_JSON: &str = r#"{"version":2,"features":["file_transfer"]}"#;
+// Versi 3: tambah fitur "blur" (UX-05). Peer lama mengabaikan fitur yang tak
+// dikenalnya di array `features` — backward compatible.
+const CAP_JSON: &str = r#"{"version":3,"features":["file_transfer","blur"]}"#;
 
 /// State room yang dilaporkan ke UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +68,10 @@ pub enum SessionEvent {
     PeerLeft,
     /// Error fatal — koneksi gagal atau handshake gagal.
     Error(String),
-    /// FT-01: kemampuan peer setelah capability negotiation.
-    PeerCapable { file_transfer: bool },
+    /// FT-01/UX-05: kemampuan peer setelah capability negotiation.
+    PeerCapable { file_transfer: bool, blur: bool },
+    /// UX-05: peer mengubah mode buram untuk kedua sisi (true = aktif).
+    PeerBlur(bool),
     /// FT-01: progress transfer file yang sedang diterima.
     FileProgress { name: String, received: u64, total: u64 },
     /// FT-01: file berhasil diterima dan diverifikasi; data siap disimpan.
@@ -266,6 +273,17 @@ where
                         ft_tx_active = false;
                         let _ = events.send(SessionEvent::FileSent { name });
                     }
+                    Some(SessionCmd::Blur(on)) => {
+                        // UX-05: frame kecil non-rahasia — pola sama dengan RejectFile.
+                        let frame = [TYPE_BLUR, u8::from(on)];
+                        let padded = crate::crypto::padding::pad(&frame);
+                        let mut ct = vec![0u8; padded.len() + 16];
+                        if let Ok(n) = session.encrypt(&padded, &mut ct) {
+                            if write_frame(&mut wr, &ct[..n]).await.is_err() {
+                                break 'active;
+                            }
+                        }
+                    }
                     Some(SessionCmd::RejectFile) => {
                         // FT-AC-09: file sudah selesai diterima+diverifikasi saat
                         // user menekan [T]; beri tahu pengirim lewat frame yang
@@ -329,15 +347,24 @@ where
                                         // tak lagi relevan (baik peer capable maupun tidak,
                                         // hasilnya sudah pasti dari frame ini, bukan tebakan timeout).
                                         cap_deadline = None;
-                                        let ft = serde_json::from_slice::<serde_json::Value>(&data[1..])
+                                        let (ft, blur) = serde_json::from_slice::<serde_json::Value>(&data[1..])
                                             .ok()
                                             .and_then(|v| {
                                                 v["features"].as_array().map(|arr| {
-                                                    arr.iter().any(|f| f.as_str() == Some("file_transfer"))
+                                                    (
+                                                        arr.iter().any(|f| f.as_str() == Some("file_transfer")),
+                                                        arr.iter().any(|f| f.as_str() == Some("blur")),
+                                                    )
                                                 })
                                             })
-                                            .unwrap_or(false);
-                                        let _ = events.send(SessionEvent::PeerCapable { file_transfer: ft });
+                                            .unwrap_or((false, false));
+                                        let _ = events.send(SessionEvent::PeerCapable { file_transfer: ft, blur });
+                                    }
+                                    TYPE_BLUR => {
+                                        // UX-05: peer mengubah mode buram untuk kedua sisi.
+                                        if data.len() >= 2 {
+                                            let _ = events.send(SessionEvent::PeerBlur(data[1] == 0x01));
+                                        }
                                     }
                                     file_transfer::TYPE_FH => {
                                         if let Ok(header) = serde_json::from_slice::<file_transfer::FileHeader>(&data[1..]) {
@@ -428,7 +455,7 @@ where
                 // FT-AC-08: 5 detik lewat tanpa Capability dari peer — anggap
                 // protokol v1 (fallback text-only) dan beri tahu UI eksplisit.
                 cap_deadline = None;
-                let _ = events.send(SessionEvent::PeerCapable { file_transfer: false });
+                let _ = events.send(SessionEvent::PeerCapable { file_transfer: false, blur: false });
             }
         }
     }
