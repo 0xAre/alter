@@ -10,7 +10,7 @@
 
 **No server. No trace. Just you and who you trust.**
 
-[![Release](https://img.shields.io/badge/release-v0.5.8-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
+[![Release](https://img.shields.io/badge/release-v0.6.0-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.89+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/0xAre/alter/release.yml?style=flat-square)](https://github.com/0xAre/alter/actions)
@@ -215,7 +215,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.5.8
+## Status — v0.6.0
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -232,6 +232,23 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.6.0** — Perbaikan UX Chat
+- Fix: pesan baru tidak muncul saat layar penuh — perhitungan scroll kini
+  wrap-aware (pesan panjang yang ter-wrap tidak lagi mendorong pesan terbaru
+  keluar area terlihat). Tambahan: indikator `↓ N pesan baru` saat scroll ke
+  atas, tombol `End`/`Home` untuk lompat ke bawah/atas
+- Reply: binding `r` polos dihapus (menelan huruf pertama saat mengetik pesan
+  berawalan "r"); `Ctrl+R` (pilih pesan mana pun) jadi satu-satunya jalur reply
+- Cari pesan: `Ctrl+S` — ketik query, sorot semua kemunculan, `↑`/`↓` lompat
+  antar match, `Enter`/`Esc` tutup
+- Mode buram: `Ctrl+B` — redupkan semua pesan kecuali 3 terbaru (anti
+  shoulder-surf); pilihan cakupan `[L]` lokal atau `[B]` kedua sisi (sinkron
+  antar-peer via frame protokol baru, backward-compatible dengan versi lama)
+- Ruang tunggu: `Tab` di dalam room membuka halaman 2 netral (tanpa nama peer /
+  isi pesan) selagi menunggu balasan; indikator kecil menandai pesan masuk
+- Penyamaran tampilan: wordmark "ALTER" dihilangkan dari seluruh layar, diganti
+  ornamen belah ketupat (◆) — nama env var & opsi CLI tidak berubah
 
 **v0.5.8** — Dokumentasi Keamanan Publik + Installer Resmi Linux/macOS
 - Fitur baru: `Ctrl+R` di dalam sesi chat membuka mode "pilih pesan untuk dibalas" —
