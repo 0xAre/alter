@@ -32,6 +32,12 @@ pub(super) fn handle_main_key(
     if let Some(idx) = app.select_reply_idx {
         return handle_select_reply_key(app, idx, key);
     }
+    // UX-04: mode cari pesan (Ctrl+S) aktif — intercept semua input ke query.
+    // Diletakkan SETELAH intercept pilih-reply: keduanya saling eksklusif,
+    // yang lebih dulu aktif yang menang.
+    if app.search_active {
+        return handle_search_key(app, key);
+    }
 
     match app.mode {
         Mode::Browsing => {
@@ -153,6 +159,17 @@ pub(super) fn handle_main_key(
                 }
                 return false;
             }
+            // UX-04: Ctrl+S buka mode cari pesan. Sengaja tidak dibatasi
+            // RoomState::Open — riwayat tetap bisa dicari setelah peer keluar.
+            // Aman dari XOFF: raw mode crossterm mematikan flow control IXON,
+            // jadi Ctrl+S benar-benar sampai sebagai key event.
+            if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                app.search_active = true;
+                app.search_query.clear();
+                app.search_matches.clear();
+                app.search_cursor = 0;
+                return false;
+            }
             match key.code {
                 KeyCode::Esc => {
                     if app.replying_to.take().is_some() {
@@ -242,6 +259,12 @@ fn start_connection(
     app.room = RoomState::Connecting;
     app.peer_name = Some(contact.nickname.clone());
     app.messages.clear();
+    // Indeks pencarian menunjuk ke riwayat yang baru saja dibuang.
+    app.search_active = false;
+    app.search_query.clear();
+    app.search_matches.clear();
+    app.search_cursor = 0;
+    app.unread_below = 0;
 
     let my_fp = keys.fingerprint.clone();
     let target_fp = contacts::fingerprint(&contact.ed25519_pub);
@@ -396,6 +419,10 @@ fn leave_room(
     app.unread_below = 0;
     app.replying_to = None;
     app.select_reply_idx = None;
+    app.search_active = false;
+    app.search_query.clear();
+    app.search_matches.clear();
+    app.search_cursor = 0;
     app.set_notif_info("Keluar dari sesi. Riwayat dibuang.");
 }
 
@@ -482,10 +509,14 @@ fn handle_received_file_key(
         _ => return false,
     };
 
+    // Guard modifier: Ctrl+S (cari) / Ctrl+huruf lain tidak boleh tak sengaja
+    // memicu aksi simpan/lihat/tolak pada modal ini.
+    let no_ctrl = !key.modifiers.contains(KeyModifiers::CONTROL);
     let handled = match key.code {
-        KeyCode::Char('s') | KeyCode::Char('S') => true,
-        KeyCode::Char('l') | KeyCode::Char('L') if is_image => true,
-        KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Esc => true,
+        KeyCode::Char('s') | KeyCode::Char('S') => no_ctrl,
+        KeyCode::Char('l') | KeyCode::Char('L') if is_image => no_ctrl,
+        KeyCode::Char('t') | KeyCode::Char('T') => no_ctrl,
+        KeyCode::Esc => true,
         _ => false,
     };
 
@@ -595,6 +626,95 @@ fn handle_select_reply_key(app: &mut App, idx: usize, key: KeyEvent) -> bool {
 /// Pesan System tidak masuk akal untuk dibalas — lewati saat navigasi seleksi.
 fn is_selectable(msg: &ChatLine) -> bool {
     !matches!(msg.who, Who::System)
+}
+
+// UX-04: batas panjang query pencarian.
+const MAX_SEARCH_LEN: usize = 64;
+
+/// Handler key saat mode cari pesan (Ctrl+S) aktif: ketik/Backspace mengedit
+/// query (match dihitung ulang live, lompat ke match terbaru), [↑/↓] pindah
+/// ke match lebih lama/baru, [Enter/Esc] tutup (viewport dibiarkan di tempat).
+fn handle_search_key(app: &mut App, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter => {
+            app.search_active = false;
+            app.search_query.clear();
+            app.search_matches.clear();
+            app.search_cursor = 0;
+        }
+        KeyCode::Backspace => {
+            app.search_query.pop();
+            recompute_search(app);
+        }
+        KeyCode::Up => {
+            if app.search_cursor > 0 {
+                app.search_cursor -= 1;
+                if let Some(&idx) = app.search_matches.get(app.search_cursor) {
+                    scroll_to_message(app, idx);
+                }
+            }
+        }
+        KeyCode::Down => {
+            if app.search_cursor + 1 < app.search_matches.len() {
+                app.search_cursor += 1;
+                if let Some(&idx) = app.search_matches.get(app.search_cursor) {
+                    scroll_to_message(app, idx);
+                }
+            }
+        }
+        KeyCode::Char(c) if app.search_query.len() < MAX_SEARCH_LEN => {
+            app.search_query.push(c);
+            recompute_search(app);
+        }
+        _ => {}
+    }
+    false
+}
+
+/// Hitung ulang daftar match (substring case-insensitive ASCII — cukup untuk
+/// teks Indonesia/Inggris, dan menghindari jebakan byte-offset to_lowercase
+/// Unicode) lalu lompat ke match paling baru.
+fn recompute_search(app: &mut App) {
+    let q = app.search_query.to_ascii_lowercase();
+    app.search_matches.clear();
+    app.search_cursor = 0;
+    if q.is_empty() {
+        return;
+    }
+    for (i, m) in app.messages.iter().enumerate() {
+        if m.text.to_ascii_lowercase().contains(&q) {
+            app.search_matches.push(i);
+        }
+    }
+    if let Some(&last) = app.search_matches.last() {
+        app.search_cursor = app.search_matches.len() - 1;
+        scroll_to_message(app, last);
+    }
+}
+
+/// Geser viewport (wrap-aware) seminimal mungkin supaya pesan `idx` masuk
+/// window terlihat. Dipakai navigasi match pencarian.
+fn scroll_to_message(app: &mut App, idx: usize) {
+    let (w, h) = app.chat_viewport.get();
+    let h = h as usize;
+    if h == 0 || idx >= app.messages.len() {
+        return; // viewport belum pernah dirender (mis. unit test)
+    }
+    let rows_below: usize = app.messages[idx + 1..]
+        .iter()
+        .map(|m| msg_visual_rows(m, w))
+        .sum();
+    let rows_self = msg_visual_rows(&app.messages[idx], w);
+    if rows_below < app.chat_scroll {
+        // Target di bawah window saat ini → turunkan offset.
+        app.chat_scroll = rows_below;
+    } else if rows_below + rows_self > app.chat_scroll + h {
+        // Target di atas window → naikkan offset sampai pesan terlihat penuh.
+        app.chat_scroll = rows_below + rows_self - h;
+    }
+    if app.chat_scroll == 0 {
+        app.unread_below = 0;
+    }
 }
 
 /// Jumlah baris visual satu pesan saat dirender pada lebar pane `width`,

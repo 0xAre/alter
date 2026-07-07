@@ -418,10 +418,23 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     // Catat dimensi viewport supaya key handler bisa hitung baris visual.
     app.chat_viewport.set((inner.width, inner.height));
 
+    // UX-04: match pencarian yang sedang disorot ikut memakai marker seleksi;
+    // semua kemunculan query disorot di dalam teks pesan.
+    let current_match = if app.search_active {
+        app.search_matches.get(app.search_cursor).copied()
+    } else {
+        None
+    };
+    let query = if app.search_active && !app.search_query.is_empty() {
+        Some(app.search_query.as_str())
+    } else {
+        None
+    };
+
     let mut lines: Vec<Line> = Vec::new();
     for (i, msg) in app.messages.iter().enumerate() {
-        let selected = app.select_reply_idx == Some(i);
-        lines.extend(render_chat_line(msg, selected));
+        let selected = app.select_reply_idx == Some(i) || current_match == Some(i);
+        lines.extend(render_chat_line(msg, selected, query));
     }
 
     // Connecting/Handshaking spinner — ikut masuk paragraph sehingga baris
@@ -481,8 +494,23 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    // rows[2]: FT status, mode pilih-pesan, atau reply context
-    let ft_line = if app.select_reply_idx.is_some() {
+    // rows[2]: FT status, mode cari, mode pilih-pesan, atau reply context
+    let ft_line = if app.search_active {
+        let total = app.search_matches.len();
+        let pos = if total == 0 { 0 } else { app.search_cursor + 1 };
+        let count_style = if total == 0 {
+            Style::default().fg(DIM)
+        } else {
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        };
+        Line::from(vec![
+            Span::styled("  ⌕ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled("cari: ", Style::default().fg(DIM)),
+            Span::styled(format!("{}▏", app.search_query), Style::default().fg(TEXT)),
+            Span::styled(format!("  {pos}/{total}  "), count_style),
+            Span::styled("[↑↓] lompat  [Enter/Esc] tutup", Style::default().fg(DIM)),
+        ])
+    } else if app.select_reply_idx.is_some() {
         Line::from(vec![
             Span::styled("  ▸ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
             Span::styled("Pilih pesan untuk dibalas  ", Style::default().fg(DIM)),
@@ -567,14 +595,48 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
 
 /// Varian netral `render_chat_line` untuk keperluan PENGHITUNGAN baris visual
 /// (bukan render) — dipanggil `msg_visual_rows` di chat.rs. Argumen dekoratif
-/// (seleksi, dsb.) tidak mengubah lebar kolom, jadi hasil hitung wrap identik.
+/// (seleksi, highlight) tidak mengubah lebar kolom, jadi hasil hitung wrap identik.
 pub(in crate::tui) fn render_chat_line_plain(
     line: &super::super::types::ChatLine,
-) -> Vec<Line<'_>> {
-    render_chat_line(line, false)
+) -> Vec<Line<'static>> {
+    render_chat_line(line, false, None)
 }
 
-pub(super) fn render_chat_line(line: &super::super::types::ChatLine, selected: bool) -> Vec<Line<'_>> {
+/// Pecah `text` menjadi span-span dengan semua kemunculan `query` disorot
+/// (case-insensitive ASCII — byte-length preserving, aman untuk slicing).
+/// Tanpa query → satu span polos dengan `base`.
+fn spans_with_highlight(text: &str, base: Style, query: Option<&str>) -> Vec<Span<'static>> {
+    let Some(q) = query.filter(|q| !q.is_empty()) else {
+        return vec![Span::styled(text.to_string(), base)];
+    };
+    let hl = Style::default().fg(Color::Black).bg(WARNING);
+    let lower = text.to_ascii_lowercase();
+    let q_lower = q.to_ascii_lowercase();
+    let mut spans = Vec::new();
+    let mut pos = 0usize;
+    while let Some(found) = lower[pos..].find(&q_lower) {
+        let start = pos + found;
+        let end = start + q_lower.len();
+        if start > pos {
+            spans.push(Span::styled(text[pos..start].to_string(), base));
+        }
+        spans.push(Span::styled(text[start..end].to_string(), hl));
+        pos = end;
+    }
+    if pos < text.len() {
+        spans.push(Span::styled(text[pos..].to_string(), base));
+    }
+    if spans.is_empty() {
+        spans.push(Span::styled(String::new(), base));
+    }
+    spans
+}
+
+pub(super) fn render_chat_line(
+    line: &super::super::types::ChatLine,
+    selected: bool,
+    query: Option<&str>,
+) -> Vec<Line<'static>> {
     // Reply UX-02: baris pertama diberi marker "▸" saat pesan ini sedang
     // disorot dalam mode pilih-pesan (Ctrl+R), pengganti indent 2-spasi biasa.
     let marker = if selected {
@@ -590,42 +652,48 @@ pub(super) fn render_chat_line(line: &super::super::types::ChatLine, selected: b
             Who::Peer => ("  ← ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),  Style::default()),
             Who::System => ("  ·  ", Style::default().fg(DIM), Style::default().fg(DIM)),
         };
-        return vec![
-            // Baris 1: marker seleksi + kutipan (dim, italic)
-            Line::from(vec![
-                marker,
-                Span::styled("   ╷ ", Style::default().fg(DIM)),
-                Span::styled(
-                    quote.to_string(),
-                    Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
-                ),
-            ]),
-            // Baris 2: actual reply
-            Line::from(vec![
-                Span::styled(arrow, arrow_style),
-                Span::styled(actual.to_string(), text_style),
-            ]),
-        ];
+        // Baris 1: marker seleksi + kutipan (dim, italic)
+        let mut quote_spans = vec![marker, Span::styled("   ╷ ", Style::default().fg(DIM))];
+        quote_spans.extend(spans_with_highlight(
+            quote,
+            Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
+            query,
+        ));
+        // Baris 2: actual reply
+        let mut actual_spans = vec![Span::styled(arrow, arrow_style)];
+        actual_spans.extend(spans_with_highlight(actual, text_style, query));
+        return vec![Line::from(quote_spans), Line::from(actual_spans)];
     }
 
     // Pesan biasa — satu baris
     vec![match line.who {
-        Who::Me => Line::from(vec![
-            marker,
-            Span::styled("→ ", Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD)),
-            Span::styled(line.text.clone(), Style::default().fg(SUCCESS)),
-        ]),
-        Who::Peer => Line::from(vec![
-            marker,
-            Span::styled("← ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::raw(line.text.clone()),
-        ]),
-        Who::System => Line::from(vec![
-            marker,
-            Span::styled(
-                format!(" ·  {}", line.text),
+        Who::Me => {
+            let mut spans = vec![
+                marker,
+                Span::styled("→ ", Style::default().fg(SUCCESS).add_modifier(Modifier::BOLD)),
+            ];
+            spans.extend(spans_with_highlight(&line.text, Style::default().fg(SUCCESS), query));
+            Line::from(spans)
+        }
+        Who::Peer => {
+            let mut spans = vec![
+                marker,
+                Span::styled("← ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            ];
+            spans.extend(spans_with_highlight(&line.text, Style::default(), query));
+            Line::from(spans)
+        }
+        Who::System => {
+            let mut spans = vec![
+                marker,
+                Span::styled(" ·  ", Style::default().fg(DIM).add_modifier(Modifier::ITALIC)),
+            ];
+            spans.extend(spans_with_highlight(
+                &line.text,
                 Style::default().fg(DIM).add_modifier(Modifier::ITALIC),
-            ),
-        ]),
+                query,
+            ));
+            Line::from(spans)
+        }
     }]
 }

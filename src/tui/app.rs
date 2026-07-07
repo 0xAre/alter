@@ -216,6 +216,16 @@ pub(crate) struct App {
     /// untuk dibalas" (Ctrl+R). None = mode pilih tidak aktif.
     pub select_reply_idx: Option<usize>,
 
+    // ─── UX: Cari pesan (Ctrl+S) ──────────────────────────────────────────
+    /// True saat mode cari aktif — semua ketikan diarahkan ke `search_query`.
+    pub search_active: bool,
+    /// Query pencarian (substring, case-insensitive ASCII).
+    pub search_query: String,
+    /// Indeks pesan (ascending) yang cocok dengan query saat ini.
+    pub search_matches: Vec<usize>,
+    /// Posisi match yang sedang disorot — indeks ke `search_matches`.
+    pub search_cursor: usize,
+
     // ─── LEAK-2: Clipboard higienis ───────────────────────────────────────
     /// Tick saat clipboard harus di-auto-clear (None = tak ada yang perlu).
     pub clipboard_clear_at: Option<u64>,
@@ -312,6 +322,10 @@ impl App {
             unread_below: 0,
             replying_to: None,
             select_reply_idx: None,
+            search_active: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_cursor: 0,
             clipboard_clear_at: None,
             clipboard_owned: None,
         }
