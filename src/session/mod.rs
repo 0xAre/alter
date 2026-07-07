@@ -31,18 +31,23 @@ pub enum SessionCmd {
     /// (pilihan [T] di modal). Kirim TYPE_CANCEL agar pengirim tahu file
     /// dibuang, bukan diam-diam tanpa notifikasi ke pihak lain.
     RejectFile,
+    /// UX-05: sinkron mode buram ke peer — true = aktif untuk kedua sisi.
+    Blur(bool),
 }
 
 // FT-01: byte pertama setiap frame post-handshake menentukan tipe konten.
 const TYPE_TEXT: u8 = 0x00; // chat plaintext
 const TYPE_CAP:  u8 = 0x05; // capability negotiation
+const TYPE_BLUR: u8 = 0x06; // UX-05: sinkron mode buram (payload 1 byte on/off)
 
 /// Batas waktu penyelesaian handshake Noise. Mencegah slowloris: peer yang
 /// membuka koneksi lalu diam (tidak pernah mengirim message handshake) tidak
 /// boleh menahan task + buffer selamanya (DoS-3). Cukup longgar untuk latensi Tor.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 
-const CAP_JSON: &str = r#"{"version":2,"features":["file_transfer"]}"#;
+// Versi 3: tambah fitur "blur" (UX-05). Peer lama mengabaikan fitur yang tak
+// dikenalnya di array `features` — backward compatible.
+const CAP_JSON: &str = r#"{"version":3,"features":["file_transfer","blur"]}"#;
 
 /// State room yang dilaporkan ke UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +68,10 @@ pub enum SessionEvent {
     PeerLeft,
     /// Error fatal — koneksi gagal atau handshake gagal.
     Error(String),
-    /// FT-01: kemampuan peer setelah capability negotiation.
-    PeerCapable { file_transfer: bool },
+    /// FT-01/UX-05: kemampuan peer setelah capability negotiation.
+    PeerCapable { file_transfer: bool, blur: bool },
+    /// UX-05: peer mengubah mode buram untuk kedua sisi (true = aktif).
+    PeerBlur(bool),
     /// FT-01: progress transfer file yang sedang diterima.
     FileProgress { name: String, received: u64, total: u64 },
     /// FT-01: file berhasil diterima dan diverifikasi; data siap disimpan.
@@ -266,6 +273,17 @@ where
                         ft_tx_active = false;
                         let _ = events.send(SessionEvent::FileSent { name });
                     }
+                    Some(SessionCmd::Blur(on)) => {
+                        // UX-05: frame kecil non-rahasia — pola sama dengan RejectFile.
+                        let frame = [TYPE_BLUR, u8::from(on)];
+                        let padded = crate::crypto::padding::pad(&frame);
+                        let mut ct = vec![0u8; padded.len() + 16];
+                        if let Ok(n) = session.encrypt(&padded, &mut ct) {
+                            if write_frame(&mut wr, &ct[..n]).await.is_err() {
+                                break 'active;
+                            }
+                        }
+                    }
                     Some(SessionCmd::RejectFile) => {
                         // FT-AC-09: file sudah selesai diterima+diverifikasi saat
                         // user menekan [T]; beri tahu pengirim lewat frame yang
@@ -329,15 +347,24 @@ where
                                         // tak lagi relevan (baik peer capable maupun tidak,
                                         // hasilnya sudah pasti dari frame ini, bukan tebakan timeout).
                                         cap_deadline = None;
-                                        let ft = serde_json::from_slice::<serde_json::Value>(&data[1..])
+                                        let (ft, blur) = serde_json::from_slice::<serde_json::Value>(&data[1..])
                                             .ok()
                                             .and_then(|v| {
                                                 v["features"].as_array().map(|arr| {
-                                                    arr.iter().any(|f| f.as_str() == Some("file_transfer"))
+                                                    (
+                                                        arr.iter().any(|f| f.as_str() == Some("file_transfer")),
+                                                        arr.iter().any(|f| f.as_str() == Some("blur")),
+                                                    )
                                                 })
                                             })
-                                            .unwrap_or(false);
-                                        let _ = events.send(SessionEvent::PeerCapable { file_transfer: ft });
+                                            .unwrap_or((false, false));
+                                        let _ = events.send(SessionEvent::PeerCapable { file_transfer: ft, blur });
+                                    }
+                                    TYPE_BLUR => {
+                                        // UX-05: peer mengubah mode buram untuk kedua sisi.
+                                        if data.len() >= 2 {
+                                            let _ = events.send(SessionEvent::PeerBlur(data[1] == 0x01));
+                                        }
                                     }
                                     file_transfer::TYPE_FH => {
                                         if let Ok(header) = serde_json::from_slice::<file_transfer::FileHeader>(&data[1..]) {
@@ -428,7 +455,7 @@ where
                 // FT-AC-08: 5 detik lewat tanpa Capability dari peer — anggap
                 // protokol v1 (fallback text-only) dan beri tahu UI eksplisit.
                 cap_deadline = None;
-                let _ = events.send(SessionEvent::PeerCapable { file_transfer: false });
+                let _ = events.send(SessionEvent::PeerCapable { file_transfer: false, blur: false });
             }
         }
     }
@@ -510,6 +537,73 @@ mod tests {
         assert_eq!(wait_for_message(&mut init_ev_rx).await, "balasan server");
 
         // Tutup kedua sisi
+        drop(init_out_tx);
+        drop(resp_out_tx);
+        let _ = resp.await;
+        let _ = init.await;
+    }
+
+    /// UX-05: capability v3 mengumumkan fitur blur, dan frame TYPE_BLUR
+    /// bolak-balik lewat jalur jaringan asli (encrypt/pad/frame) —
+    /// SessionCmd::Blur di satu sisi muncul sebagai SessionEvent::PeerBlur
+    /// di sisi lain.
+    #[tokio::test]
+    async fn blur_sync_roundtrip_and_capability() {
+        let server = NoiseKey::generate();
+        let client = NoiseKey::generate();
+        let server_sk = server.secret_bytes();
+        let server_pk = server.public_bytes();
+        let client_sk = client.secret_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (resp_out_tx, resp_out_rx) = mpsc::unbounded_channel::<SessionCmd>();
+        let (resp_ev_tx, mut resp_ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let resp = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            run_session(stream, Role::Responder, server_sk, None, resp_out_rx, resp_ev_tx).await
+        });
+
+        let (init_out_tx, init_out_rx) = mpsc::unbounded_channel::<SessionCmd>();
+        let (init_ev_tx, _init_ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let init = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            run_session(stream, Role::Initiator, client_sk, Some(server_pk), init_out_rx, init_ev_tx).await
+        });
+
+        // Responder harus melihat capability v3 dengan blur = true.
+        loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::PeerCapable { file_transfer, blur }) => {
+                    assert!(file_transfer && blur, "capability v3 harus mengumumkan keduanya");
+                    break;
+                }
+                Some(_) => continue,
+                None => panic!("kanal tertutup sebelum PeerCapable"),
+            }
+        }
+
+        // Initiator aktifkan buram berdua → responder terima PeerBlur(true).
+        init_out_tx.send(SessionCmd::Blur(true)).unwrap();
+        loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::PeerBlur(on)) => { assert!(on); break; }
+                Some(_) => continue,
+                None => panic!("kanal tertutup sebelum PeerBlur(true)"),
+            }
+        }
+
+        // Matikan → PeerBlur(false).
+        init_out_tx.send(SessionCmd::Blur(false)).unwrap();
+        loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::PeerBlur(on)) => { assert!(!on); break; }
+                Some(_) => continue,
+                None => panic!("kanal tertutup sebelum PeerBlur(false)"),
+            }
+        }
+
         drop(init_out_tx);
         drop(resp_out_tx);
         let _ = resp.await;

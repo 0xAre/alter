@@ -16,8 +16,8 @@ use crate::transport::obfs4::Obfs4Status;
 use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use super::types::{
-    ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomState, Screen,
-    UnlockComputed,
+    ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomPage,
+    RoomState, Screen, UnlockComputed,
 };
 
 /// Material identitas milik sendiri (tersedia setelah unlock).
@@ -198,14 +198,53 @@ pub(crate) struct App {
     pub pending_image_render: Option<Vec<u8>>,
 
     // ─── UX: Chat scroll + Reply ──────────────────────────────────────────
-    /// Jumlah pesan yang di-scroll ke atas dari bawah (0 = posisi bawah / terbaru).
+    /// Jumlah baris visual yang di-scroll ke atas dari bawah (0 = posisi
+    /// bawah / terbaru). Satuan = baris terminal setelah word-wrap.
     pub chat_scroll: usize,
+    /// Dimensi (width, height) viewport pesan chat, dicatat oleh
+    /// `render_chat_panel` tiap frame. `Cell` karena render menerima `&App`;
+    /// event loop single-threaded sehingga aman. Dipakai key handler untuk
+    /// hitung baris visual wrap-aware (lihat `msg_visual_rows`).
+    pub chat_viewport: std::cell::Cell<(u16, u16)>,
+    /// Jumlah pesan baru (non-Me) yang masuk saat user sedang scroll ke atas —
+    /// ditampilkan sebagai indikator "↓ N pesan baru". Reset saat kembali ke bawah.
+    pub unread_below: usize,
     /// Teks kutipan yang sedang dibalas; None jika tidak dalam mode reply.
     /// Format di wire: `↩ "quote…"\nactual_reply`
     pub replying_to: Option<String>,
     /// Indeks pesan (di `messages`) yang sedang disorot dalam mode "pilih pesan
     /// untuk dibalas" (Ctrl+R). None = mode pilih tidak aktif.
     pub select_reply_idx: Option<usize>,
+
+    // ─── UX: Halaman ruang tunggu (Tab) ───────────────────────────────────
+    /// Halaman aktif di dalam room: Chat (default) atau Waiting (halaman 2
+    /// netral). Perpindahan manual via Tab; tidak pernah otomatis.
+    pub room_page: RoomPage,
+    /// Jumlah pesan masuk (non-Me) selagi user berada di halaman Waiting —
+    /// ditampilkan sebagai indikator kecil di pojok halaman.
+    pub page_unread: usize,
+
+    // ─── UX: Mode buram (Ctrl+B) ──────────────────────────────────────────
+    /// True saat mode buram aktif: semua pesan kecuali beberapa yang terbaru
+    /// (BLUR_KEEP_RECENT) diredupkan — anti shoulder-surf.
+    pub blur_enabled: bool,
+    /// True bila mode buram disinkronkan dengan peer (berlaku kedua sisi,
+    /// via frame TYPE_BLUR). False = hanya perangkat ini.
+    pub blur_synced: bool,
+    /// True saat prompt pilihan cakupan ([L] lokal / [B] berdua) terbuka.
+    pub blur_prompt_open: bool,
+    /// True bila peer mengumumkan dukungan "blur" saat capability negotiation.
+    pub peer_blur_capable: bool,
+
+    // ─── UX: Cari pesan (Ctrl+S) ──────────────────────────────────────────
+    /// True saat mode cari aktif — semua ketikan diarahkan ke `search_query`.
+    pub search_active: bool,
+    /// Query pencarian (substring, case-insensitive ASCII).
+    pub search_query: String,
+    /// Indeks pesan (ascending) yang cocok dengan query saat ini.
+    pub search_matches: Vec<usize>,
+    /// Posisi match yang sedang disorot — indeks ke `search_matches`.
+    pub search_cursor: usize,
 
     // ─── LEAK-2: Clipboard higienis ───────────────────────────────────────
     /// Tick saat clipboard harus di-auto-clear (None = tak ada yang perlu).
@@ -299,8 +338,20 @@ impl App {
             send_file_buffer: String::new(),
             pending_image_render: None,
             chat_scroll: 0,
+            chat_viewport: std::cell::Cell::new((0, 0)),
+            unread_below: 0,
             replying_to: None,
             select_reply_idx: None,
+            room_page: RoomPage::Chat,
+            page_unread: 0,
+            blur_enabled: false,
+            blur_synced: false,
+            blur_prompt_open: false,
+            peer_blur_capable: false,
+            search_active: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_cursor: 0,
             clipboard_clear_at: None,
             clipboard_owned: None,
         }

@@ -311,7 +311,7 @@ fn load_or_create_vault(path: &std::path::Path) -> Result<KeyBundle, Error> {
     } else {
         println!("Vault tidak ditemukan di {}.", path.display());
         println!("Membuat identitas baru (format v3 multi-slot).");
-        let pass_b = read_passphrase("Buat passphrase ALTER: ")?;
+        let pass_b = read_passphrase("Buat passphrase utama: ")?;
         if pass_b.is_empty() {
             return Err(Error::KeyDerivation);
         }
@@ -383,7 +383,7 @@ async fn real_main(args: Args) -> Result<(), Error> {
             .join(" · ");
         let transport = if onion.is_some() { "LAN + Tor" } else { "LAN" };
         println!();
-        println!("  ALTER  —  secure · serverless · sovereign");
+        println!("  ◆  —  secure · serverless · sovereign");
         println!("  ─────────────────────────────────────────────");
         println!();
         println!("  Invite code:");

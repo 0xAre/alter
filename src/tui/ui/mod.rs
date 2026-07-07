@@ -19,6 +19,9 @@ use ratatui::layout::Alignment;
 use super::app::App;
 use super::types::Screen;
 
+// Dipakai chat.rs untuk hitung baris visual wrap-aware (msg_visual_rows).
+pub(super) use main::render_chat_line_plain;
+
 use theme::{ACCENT, DIM, MIN_HEIGHT, MIN_WIDTH};
 use helpers::centered_rect_abs;
 
@@ -47,7 +50,7 @@ fn render_too_small(f: &mut Frame, area: ratatui::layout::Rect) {
     f.render_widget(Clear, area);
     let lines = vec![
         Line::from(""),
-        Line::from(Span::styled("ALTER", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled("◆", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
         Line::from(""),
         Line::from(Span::styled(
             format!("Terminal terlalu kecil. Minimal {}×{} karakter.", MIN_WIDTH, MIN_HEIGHT),

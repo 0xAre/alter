@@ -11,6 +11,50 @@ use super::helpers::{centered_rect_abs, centered_rect_pct, format_fingerprint};
 use super::super::app::App;
 use super::super::types::{FileTransferUiState, RoomState};
 
+/// UX-05: modal pilihan cakupan mode buram (dibuka Ctrl+B saat non-aktif).
+pub(super) fn render_blur_scope_modal(f: &mut Frame, app: &App, area: Rect) {
+    let popup = centered_rect_abs(56, 8, area);
+    f.render_widget(Clear, popup);
+
+    let lines = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            "  MODE BURAM",
+            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  Buramkan semua pesan kecuali {} terbaru.", super::super::chat::BLUR_KEEP_RECENT),
+            Style::default().fg(DIM),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  [L]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(" hanya saya   ", Style::default().fg(DIM)),
+            Span::styled("[B]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                if app.peer_blur_capable && app.room == RoomState::Open {
+                    " kami berdua   "
+                } else {
+                    " kami berdua (peer tak mendukung)   "
+                },
+                Style::default().fg(DIM),
+            ),
+            Span::styled("[Esc]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(" batal", Style::default().fg(DIM)),
+        ]),
+    ];
+
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(ACCENT)),
+        ),
+        popup,
+    );
+}
+
 pub(super) fn render_add_contact_modal(f: &mut Frame, app: &App, area: Rect) {
     let popup = centered_rect_abs(64, 10, area);
     f.render_widget(Clear, popup);

@@ -85,7 +85,9 @@ pub(super) fn footer_hint(app: &App) -> Line<'static> {
         Mode::InRoom => Line::from(vec![
             d(" "),
             k("[Enter]"), d(" kirim   "),
-            k("[Ctrl+R]"), d(" balas pesan   "),
+            k("[Ctrl+R]"), d(" balas   "),
+            k("[Ctrl+S]"), d(" cari   "),
+            k("[Ctrl+B]"), d(" buram   "),
             k("[Esc]"), d(" keluar sesi"),
         ]),
         // FT-01 Fase 2: hint path-input + Esc batal akan dipasang di sini.
