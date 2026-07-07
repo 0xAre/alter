@@ -38,7 +38,7 @@ pub(crate) enum Screen {
     Migrate,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Browsing,
     AddContact,
@@ -69,13 +69,13 @@ pub(crate) enum FileTransferUiState {
 /// UX-06: halaman di dalam room. `Chat` = ruang chat bersama; `Waiting` =
 /// halaman 2 "ruang tunggu" netral yang tidak terlihat seperti aplikasi chat
 /// (dipakai mis. selagi menunggu balasan). Perpindahan manual via Tab.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RoomPage {
     Chat,
     Waiting,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RoomState {
     None,
     Connecting,

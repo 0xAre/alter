@@ -798,12 +798,15 @@ fn scroll_to_message(app: &mut App, idx: usize) {
         .map(|m| msg_visual_rows(m, w))
         .sum();
     let rows_self = msg_visual_rows(&app.messages[idx], w);
-    if rows_below < app.chat_scroll {
-        // Target di bawah window saat ini → turunkan offset.
-        app.chat_scroll = rows_below;
-    } else if rows_below + rows_self > app.chat_scroll + h {
-        // Target di atas window → naikkan offset sampai pesan terlihat penuh.
-        app.chat_scroll = rows_below + rows_self - h;
+    // Margin 1 baris di kedua tepi: baris teratas window tertutup overlay
+    // "↑ riwayat" dan baris terbawah bisa tertutup indikator "↓ pesan baru" —
+    // tanpa margin, pesan target bisa mendarat persis di bawah overlay.
+    if rows_below <= app.chat_scroll {
+        // Target di/menyentuh tepi bawah window → geser turun.
+        app.chat_scroll = rows_below.saturating_sub(1);
+    } else if rows_below + rows_self + 1 > app.chat_scroll + h {
+        // Target menyentuh/di atas tepi atas window → geser naik.
+        app.chat_scroll = (rows_below + rows_self + 1).saturating_sub(h);
     }
     if app.chat_scroll == 0 {
         app.unread_below = 0;
@@ -1118,8 +1121,18 @@ mod tests {
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)
     }
 
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_str(app: &mut App, s: &str) {
+        for c in s.chars() {
+            handle_main_key(app, &mut None, &mut None, key(KeyCode::Char(c)));
+        }
     }
 
     /// Skenario 1: Ctrl+R saat `messages` kosong -> tidak ada pesan
@@ -1390,6 +1403,186 @@ mod tests {
 
         assert_eq!(app.replying_to, Some("pesan satu".to_string()));
         assert_eq!(app.select_reply_idx, None);
+    }
+
+    /// UX (poin 2): 'r' polos dengan input kosong kini MENGETIK huruf 'r'
+    /// biasa — binding reply lama yang menelan huruf pertama sudah dihapus.
+    #[test]
+    fn plain_r_types_normally_even_with_empty_input() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("halo".into()));
+
+        type_str(&mut app, "rrr aman");
+
+        assert_eq!(app.input, "rrr aman");
+        assert_eq!(app.replying_to, None, "'r' polos tidak boleh memicu reply");
+    }
+
+    /// UX (poin 1): msg_visual_rows menghitung wrap — pesan 100 char pada
+    /// lebar 40 kolom pasti butuh ≥ 3 baris visual; fallback width==0 tetap 1.
+    #[test]
+    fn msg_visual_rows_accounts_for_wrapping() {
+        let msg = ChatLine::peer("x".repeat(100));
+        assert!(msg_visual_rows(&msg, 40) >= 3, "100 char @ 40 kolom harus ≥ 3 baris");
+        assert_eq!(msg_visual_rows(&msg, 0), 1, "width 0 = fallback heuristik lama");
+        let reply = ChatLine::peer("↩ \"quote\"\nisi".into());
+        assert_eq!(msg_visual_rows(&reply, 0), 2);
+    }
+
+    /// UX (poin 1): pesan masuk saat user sedang scroll ke atas TIDAK
+    /// menggeser viewport — chat_scroll bertambah setinggi pesan baru dan
+    /// pesan non-Me dihitung sebagai unread. End mengembalikan semuanya.
+    #[test]
+    fn push_while_scrolled_up_anchors_viewport_and_counts_unread() {
+        let mut app = test_app();
+        app.chat_viewport.set((40, 10));
+        for i in 0..20 {
+            app.messages.push(ChatLine::peer(format!("pesan {i}")));
+        }
+        app.chat_scroll = 5;
+
+        push_chat_line(&mut app, ChatLine::peer("x".repeat(100)));
+
+        assert!(app.chat_scroll >= 5 + 3, "scroll harus bertambah setinggi pesan baru (wrap-aware)");
+        assert_eq!(app.unread_below, 1);
+
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::End));
+        assert_eq!(app.chat_scroll, 0);
+        assert_eq!(app.unread_below, 0);
+    }
+
+    /// UX (poin 1): saat ter-pin di bawah (chat_scroll == 0), pesan masuk
+    /// TIDAK mengubah scroll — viewport tetap menampilkan yang terbaru.
+    #[test]
+    fn push_while_pinned_bottom_keeps_scroll_zero() {
+        let mut app = test_app();
+        app.chat_viewport.set((40, 10));
+        push_chat_line(&mut app, ChatLine::peer("halo".into()));
+        assert_eq!(app.chat_scroll, 0);
+        assert_eq!(app.unread_below, 0, "di posisi bawah tidak ada unread");
+    }
+
+    /// UX (poin 4): Ctrl+S membuka mode cari; ketikan mengedit query dan
+    /// match dihitung live; [↑] mundur ke match lebih lama; [Esc] menutup
+    /// dan membersihkan state.
+    #[test]
+    fn search_finds_matches_navigates_and_closes() {
+        let mut app = test_app();
+        app.messages.push(ChatLine::peer("rapat besok pagi".into()));  // idx 0
+        app.messages.push(ChatLine::me("oke siap".into()));            // idx 1
+        app.messages.push(ChatLine::peer("jangan lupa RAPAT".into())); // idx 2
+
+        handle_main_key(&mut app, &mut None, &mut None, ctrl('s'));
+        assert!(app.search_active);
+
+        type_str(&mut app, "rapat");
+        assert_eq!(app.search_matches, vec![0, 2], "case-insensitive, dua match");
+        assert_eq!(app.search_cursor, 1, "mulai dari match terbaru");
+
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Up));
+        assert_eq!(app.search_cursor, 0, "↑ pindah ke match lebih lama");
+
+        // Ketikan saat mode cari TIDAK bocor ke input chat.
+        assert_eq!(app.input, "");
+
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Esc));
+        assert!(!app.search_active);
+        assert!(app.search_query.is_empty());
+        assert!(app.search_matches.is_empty());
+    }
+
+    /// UX (poin 5): alur prompt cakupan buram — [L] aktif lokal;
+    /// Ctrl+B kedua mematikan; [Esc] menutup prompt tanpa mengaktifkan.
+    #[test]
+    fn blur_prompt_local_toggle_and_cancel() {
+        let mut app = test_app();
+
+        handle_main_key(&mut app, &mut None, &mut None, ctrl('b'));
+        assert!(app.blur_prompt_open, "Ctrl+B saat non-aktif membuka prompt");
+        assert!(!app.blur_enabled);
+
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Char('l')));
+        assert!(!app.blur_prompt_open);
+        assert!(app.blur_enabled);
+        assert!(!app.blur_synced, "[L] = lokal saja, tanpa sinkron peer");
+
+        handle_main_key(&mut app, &mut None, &mut None, ctrl('b'));
+        assert!(!app.blur_enabled, "Ctrl+B saat aktif mematikan");
+
+        handle_main_key(&mut app, &mut None, &mut None, ctrl('b'));
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Esc));
+        assert!(!app.blur_prompt_open);
+        assert!(!app.blur_enabled, "Esc membatalkan tanpa mengaktifkan");
+    }
+
+    /// UX (poin 5): [B] dengan peer yang mendukung → sinkron (kirim
+    /// SessionCmd::Blur(true)); tanpa dukungan peer → fallback lokal.
+    #[test]
+    fn blur_prompt_both_syncs_or_falls_back() {
+        // Peer mendukung: cmd Blur(true) terkirim, blur_synced = true.
+        let mut app = test_app();
+        app.peer_blur_capable = true;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SessionCmd>();
+        let mut out_tx = Some(tx);
+        handle_main_key(&mut app, &mut out_tx, &mut None, ctrl('b'));
+        handle_main_key(&mut app, &mut out_tx, &mut None, key(KeyCode::Char('b')));
+        assert!(app.blur_enabled && app.blur_synced);
+        assert!(matches!(rx.try_recv(), Ok(SessionCmd::Blur(true))));
+
+        // Peer tidak mendukung: fallback lokal + notifikasi.
+        let mut app2 = test_app();
+        assert!(!app2.peer_blur_capable);
+        handle_main_key(&mut app2, &mut None, &mut None, ctrl('b'));
+        handle_main_key(&mut app2, &mut None, &mut None, key(KeyCode::Char('b')));
+        assert!(app2.blur_enabled);
+        assert!(!app2.blur_synced, "tanpa dukungan peer harus fallback lokal");
+        assert!(app2.notification.is_some());
+    }
+
+    /// UX (poin 5): event PeerBlur dari peer mengaktifkan/mematikan buram
+    /// tersinkron di sisi ini + meninggalkan jejak system line.
+    #[test]
+    fn peer_blur_event_applies_and_logs() {
+        let mut app = test_app();
+        handle_session_event(&mut app, SessionEvent::PeerBlur(true));
+        assert!(app.blur_enabled && app.blur_synced);
+        handle_session_event(&mut app, SessionEvent::PeerBlur(false));
+        assert!(!app.blur_enabled && !app.blur_synced);
+        assert_eq!(app.messages.len(), 2, "dua system line (aktif + mati)");
+    }
+
+    /// UX (poin 6): Tab pindah ke halaman tunggu; semua tombol lain mati di
+    /// sana; pesan masuk menambah page_unread; Tab kembali me-reset-nya.
+    #[test]
+    fn waiting_page_tab_roundtrip_and_unread() {
+        let mut app = test_app();
+
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Tab));
+        assert_eq!(app.room_page, RoomPage::Waiting);
+
+        // Tombol lain tidak melakukan apa pun (mengetik pun mati).
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Char('x')));
+        assert_eq!(app.input, "");
+        assert_eq!(app.room_page, RoomPage::Waiting);
+
+        // Pesan masuk selagi di halaman tunggu → indikator unread.
+        handle_session_event(&mut app, SessionEvent::Message("halo".into()));
+        assert_eq!(app.page_unread, 1);
+
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Tab));
+        assert_eq!(app.room_page, RoomPage::Chat);
+        assert_eq!(app.page_unread, 0, "kembali ke chat me-reset unread halaman");
+    }
+
+    /// UX (poin 6): Esc di halaman tunggu KEMBALI ke chat, tidak keluar sesi.
+    #[test]
+    fn waiting_page_esc_returns_to_chat_not_leave() {
+        let mut app = test_app();
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Tab));
+        handle_main_key(&mut app, &mut None, &mut None, key(KeyCode::Esc));
+        assert_eq!(app.room_page, RoomPage::Chat);
+        assert_eq!(app.room, RoomState::Open, "Esc di halaman 2 tidak boleh menutup sesi");
+        assert_eq!(app.mode, Mode::InRoom);
     }
 
     /// FT-AC-07: nama file dari peer TIDAK TERPERCAYA yang mengandung path

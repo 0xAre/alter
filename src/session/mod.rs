@@ -543,6 +543,73 @@ mod tests {
         let _ = init.await;
     }
 
+    /// UX-05: capability v3 mengumumkan fitur blur, dan frame TYPE_BLUR
+    /// bolak-balik lewat jalur jaringan asli (encrypt/pad/frame) —
+    /// SessionCmd::Blur di satu sisi muncul sebagai SessionEvent::PeerBlur
+    /// di sisi lain.
+    #[tokio::test]
+    async fn blur_sync_roundtrip_and_capability() {
+        let server = NoiseKey::generate();
+        let client = NoiseKey::generate();
+        let server_sk = server.secret_bytes();
+        let server_pk = server.public_bytes();
+        let client_sk = client.secret_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (resp_out_tx, resp_out_rx) = mpsc::unbounded_channel::<SessionCmd>();
+        let (resp_ev_tx, mut resp_ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let resp = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            run_session(stream, Role::Responder, server_sk, None, resp_out_rx, resp_ev_tx).await
+        });
+
+        let (init_out_tx, init_out_rx) = mpsc::unbounded_channel::<SessionCmd>();
+        let (init_ev_tx, _init_ev_rx) = mpsc::unbounded_channel::<SessionEvent>();
+        let init = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            run_session(stream, Role::Initiator, client_sk, Some(server_pk), init_out_rx, init_ev_tx).await
+        });
+
+        // Responder harus melihat capability v3 dengan blur = true.
+        loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::PeerCapable { file_transfer, blur }) => {
+                    assert!(file_transfer && blur, "capability v3 harus mengumumkan keduanya");
+                    break;
+                }
+                Some(_) => continue,
+                None => panic!("kanal tertutup sebelum PeerCapable"),
+            }
+        }
+
+        // Initiator aktifkan buram berdua → responder terima PeerBlur(true).
+        init_out_tx.send(SessionCmd::Blur(true)).unwrap();
+        loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::PeerBlur(on)) => { assert!(on); break; }
+                Some(_) => continue,
+                None => panic!("kanal tertutup sebelum PeerBlur(true)"),
+            }
+        }
+
+        // Matikan → PeerBlur(false).
+        init_out_tx.send(SessionCmd::Blur(false)).unwrap();
+        loop {
+            match resp_ev_rx.recv().await {
+                Some(SessionEvent::PeerBlur(on)) => { assert!(!on); break; }
+                Some(_) => continue,
+                None => panic!("kanal tertutup sebelum PeerBlur(false)"),
+            }
+        }
+
+        drop(init_out_tx);
+        drop(resp_out_tx);
+        let _ = resp.await;
+        let _ = init.await;
+    }
+
     /// Responder menolak handshake bila remote static key tidak cocok dengan
     /// kontak yang diharapkan (fail closed — SEC, mencegah impersonation).
     #[tokio::test]
