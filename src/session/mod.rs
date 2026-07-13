@@ -272,11 +272,9 @@ where
                                 break 'active;
                             }
                             // Flush berkala: setiap N chunk, kirimkan batch ke jaringan.
-                            if (i + 1) % FLUSH_EVERY_N_CHUNKS == 0 {
-                                if flush_writer(&mut wr).await.is_err() {
-                                    data.zeroize();
-                                    break 'active;
-                                }
+                            if (i + 1) % FLUSH_EVERY_N_CHUNKS == 0 && flush_writer(&mut wr).await.is_err() {
+                                data.zeroize();
+                                break 'active;
                             }
                             // Yield ke tokio scheduler agar select! bisa proses
                             // pesan masuk — mencegah UI freeze selama file transfer.
