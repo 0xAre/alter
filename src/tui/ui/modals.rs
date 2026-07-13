@@ -56,31 +56,87 @@ pub(super) fn render_blur_scope_modal(f: &mut Frame, app: &App, area: Rect) {
 }
 
 pub(super) fn render_add_contact_modal(f: &mut Frame, app: &App, area: Rect) {
-    let popup = centered_rect_abs(64, 10, area);
+    // Tinggi 15: cukup untuk 2 baris input sehingga seluruh invite code terlihat.
+    let popup = centered_rect_abs(68, 15, area);
     f.render_widget(Clear, popup);
+
+    // Konten dalam modal: 68 - 2 border = 66 char wide.
+    // Prefix "  ▸  " = 5 char → tiap baris teks = 61 char.
+    // Invite code ~88 char → cukup 2 baris (61 + 27 = 88).
+    let line_w: usize = 61;
+    let sep = "─".repeat(62);
+    let buf = &app.add_buffer;
+    let chars: Vec<char> = buf.chars().collect();
+
+    // Bangun 2 baris input (selalu 2 slot agar tinggi modal tetap).
+    let (input_line1, input_line2) = if chars.is_empty() {
+        // Placeholder: baris 1 DIM, baris 2 kosong.
+        (
+            Line::from(vec![
+                Span::styled("  ▸  ", Style::default().fg(DIM)),
+                Span::styled("Paste invite code di sini…", Style::default().fg(DIM)),
+            ]),
+            Line::from(""),
+        )
+    } else if chars.len() <= line_w {
+        // Muat 1 baris — cursor di baris 1, baris 2 kosong.
+        (
+            Line::from(vec![
+                Span::styled("  ▸  ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(chars.iter().collect::<String>(), Style::default().fg(TEXT)),
+                Span::styled("▏", Style::default().fg(ACCENT)),
+            ]),
+            Line::from(""),
+        )
+    } else {
+        // Melebihi 1 baris → wrap ke baris 2 (cursor di akhir baris 2).
+        let first: String = chars[..line_w].iter().collect();
+        let rest_chars = &chars[line_w..];
+        // Baris 2 maks line_w char juga (kode lebih dari 122 char sangat jarang).
+        let second: String = if rest_chars.len() > line_w {
+            let t: String = rest_chars[..line_w - 1].iter().collect();
+            format!("{t}…")
+        } else {
+            rest_chars.iter().collect()
+        };
+        (
+            Line::from(vec![
+                Span::styled("  ▸  ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(first, Style::default().fg(TEXT)),
+            ]),
+            Line::from(vec![
+                Span::styled("     ", Style::default()),
+                Span::styled(second, Style::default().fg(TEXT)),
+                Span::styled("▏", Style::default().fg(ACCENT)),
+            ]),
+        )
+    };
 
     let lines = vec![
         Line::from(""),
         Line::from(Span::styled(
-            "TAMBAH KONTAK",
+            "  ⊕  Tempel invite code teman di bawah ini.",
             Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
+        Line::from(Span::styled(format!("  {sep}"), Style::default().fg(DIM))),
+        Line::from(""),
+        input_line1,
+        input_line2,
+        Line::from(""),
         Line::from(Span::styled(
-            "Paste invite code di bawah ini.",
+            "     ↳ tambah spasi + nickname untuk memberi nama (opsional)",
             Style::default().fg(DIM),
         )),
-        Line::from(Span::styled(
-            "(Opsional: tambah spasi diikuti nickname)",
-            Style::default().fg(DIM),
-        )),
+        Line::from(Span::styled(format!("  {sep}"), Style::default().fg(DIM))),
         Line::from(""),
         Line::from(vec![
             Span::styled("  ", Style::default()),
-            Span::styled(app.add_buffer.clone(), Style::default().fg(TEXT)),
-            Span::styled("▏", Style::default().fg(ACCENT)),
+            Span::styled("[Enter]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(" simpan   ", Style::default().fg(DIM)),
+            Span::styled("[Esc]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(" batal", Style::default().fg(DIM)),
         ]),
-        Line::from(""),
     ];
 
     f.render_widget(
@@ -89,36 +145,62 @@ pub(super) fn render_add_contact_modal(f: &mut Frame, app: &App, area: Rect) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(ACCENT)),
+                    .border_style(Style::default().fg(ACCENT))
+                    .title(Span::styled(
+                        " ◆ Tambah Kontak ",
+                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    )),
             ),
         popup,
     );
 }
 
 pub(super) fn render_rename_contact_modal(f: &mut Frame, app: &App, area: Rect) {
-    let popup = centered_rect_abs(50, 8, area);
+    let popup = centered_rect_abs(54, 13, area);
     f.render_widget(Clear, popup);
 
     let current = app.contacts.get(app.selected).map(|c| c.nickname.as_str()).unwrap_or("");
+    let sep = "─".repeat(46);
+    let buf = &app.rename_buffer;
+    let has_input = !buf.is_empty();
+
+    let input_line = if has_input {
+        Line::from(vec![
+            Span::styled("  ▸  ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(buf.clone(), Style::default().fg(TEXT)),
+            Span::styled("▏", Style::default().fg(ACCENT)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("  ▸  ", Style::default().fg(DIM)),
+            Span::styled("Nama baru…", Style::default().fg(DIM)),
+        ])
+    };
 
     let lines = vec![
         Line::from(""),
         Line::from(Span::styled(
-            "GANTI NAMA KONTAK",
+            "  ✎  Masukkan nama baru untuk kontak ini.",
             Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
         )),
+        Line::from(vec![
+            Span::styled("     Saat ini: ", Style::default().fg(DIM)),
+            Span::styled(current.to_string(), Style::default().fg(TEXT)),
+        ]),
         Line::from(""),
-        Line::from(Span::styled(
-            format!("  Saat ini: {current}"),
-            Style::default().fg(DIM),
-        )),
+        Line::from(Span::styled(format!("  {sep}"), Style::default().fg(DIM))),
+        Line::from(""),
+        input_line,
+        Line::from(""),
+        Line::from(Span::styled(format!("  {sep}"), Style::default().fg(DIM))),
         Line::from(""),
         Line::from(vec![
             Span::styled("  ", Style::default()),
-            Span::styled(app.rename_buffer.clone(), Style::default().fg(TEXT)),
-            Span::styled("▏", Style::default().fg(ACCENT)),
+            Span::styled("[Enter]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(" simpan   ", Style::default().fg(DIM)),
+            Span::styled("[Esc]", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(" batal", Style::default().fg(DIM)),
         ]),
-        Line::from(""),
     ];
 
     f.render_widget(
@@ -127,7 +209,11 @@ pub(super) fn render_rename_contact_modal(f: &mut Frame, app: &App, area: Rect) 
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(ACCENT)),
+                    .border_style(Style::default().fg(ACCENT))
+                    .title(Span::styled(
+                        " ✎ Ganti Nama ",
+                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    )),
             ),
         popup,
     );

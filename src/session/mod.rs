@@ -17,7 +17,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::handshake::HandshakeSession;
 use crate::error::Error;
-use crate::transport::frame::{read_frame, write_frame, MAX_FRAME_LEN};
+use crate::transport::frame::{flush_writer, read_frame, write_frame, MAX_FRAME_LEN};
 use crate::transport::Role;
 
 /// Perintah dari UI ke session task.
@@ -110,7 +110,11 @@ where
 
     // Split lebih dulu supaya jalur read & write independen — bekerja untuk
     // TcpStream (LAN) maupun arti DataStream (Tor) lewat bound generic.
-    let (mut rd, mut wr) = tokio::io::split(stream);
+    let (mut rd, wr_raw) = tokio::io::split(stream);
+    // BufWriter 128 KB: menggabungkan banyak small writes (2-byte length prefix +
+    // payload) menjadi satu operasi besar sebelum dikirim ke jaringan. Kritis
+    // untuk Tor — setiap flush memaksa data melewati seluruh 3-hop circuit.
+    let mut wr = tokio::io::BufWriter::with_capacity(128 * 1024, wr_raw);
 
     let mut buf = vec![0u8; MAX_FRAME_LEN + 16];
     let mut scratch = vec![0u8; MAX_FRAME_LEN];
@@ -124,6 +128,7 @@ where
             // -> e, es, s, ss
             let n = hs.write_message(&[], &mut scratch)?;
             write_frame(&mut wr, &scratch[..n]).await?;
+            flush_writer(&mut wr).await?;
 
             // <- e, ee, se (dibungkus timeout — cegah slowloris, DoS-3)
             let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut rd, &mut buf))
@@ -159,6 +164,7 @@ where
             // -> e, ee, se
             let n = hs.write_message(&[], &mut scratch)?;
             write_frame(&mut wr, &scratch[..n]).await?;
+            flush_writer(&mut wr).await?;
 
             hs.into_transport()?
         }
@@ -184,6 +190,7 @@ where
         let mut ct = vec![0u8; padded.len() + 16];
         let n = session.encrypt(&padded, &mut ct)?;
         write_frame(&mut wr, &ct[..n]).await?;
+        flush_writer(&mut wr).await?;
     }
 
     let mut ft_rx: Option<file_transfer::FileTransferState> = None;
@@ -215,7 +222,9 @@ where
                         let mut ct = vec![0u8; padded.len() + 16];
                         let n = session.encrypt(&padded, &mut ct)?;
                         text.zeroize();
-                        if write_frame(&mut wr, &ct[..n]).await.is_err() {
+                        if write_frame(&mut wr, &ct[..n]).await.is_err()
+                            || flush_writer(&mut wr).await.is_err()
+                        {
                             break 'active;
                         }
                     }
@@ -246,6 +255,10 @@ where
                         }
 
                         // Chunk frames: 0x02 | [idx_u32_BE] | chunk_data
+                        // Flush setiap N chunk (~960KB batch) alih-alih setiap
+                        // chunk — menghindari 171 flush terpisah melalui Tor
+                        // circuit untuk file 10MB.
+                        const FLUSH_EVERY_N_CHUNKS: usize = 16;
                         for (i, chunk) in data.chunks(file_transfer::CHUNK_SIZE).enumerate() {
                             let mut cf = Zeroizing::new(Vec::with_capacity(5 + chunk.len()));
                             cf.push(file_transfer::TYPE_CHUNK);
@@ -258,6 +271,16 @@ where
                                 data.zeroize();
                                 break 'active;
                             }
+                            // Flush berkala: setiap N chunk, kirimkan batch ke jaringan.
+                            if (i + 1) % FLUSH_EVERY_N_CHUNKS == 0 {
+                                if flush_writer(&mut wr).await.is_err() {
+                                    data.zeroize();
+                                    break 'active;
+                                }
+                            }
+                            // Yield ke tokio scheduler agar select! bisa proses
+                            // pesan masuk — mencegah UI freeze selama file transfer.
+                            tokio::task::yield_now().await;
                         }
 
                         // FileEnd frame: 0x03 (marker, bukan rahasia)
@@ -269,6 +292,8 @@ where
                         if write_frame(&mut wr, &ct[..n]).await.is_err() {
                             break 'active;
                         }
+                        // Flush final: pastikan semua chunk + FileEnd terkirim.
+                        let _ = flush_writer(&mut wr).await;
 
                         ft_tx_active = false;
                         let _ = events.send(SessionEvent::FileSent { name });
@@ -279,7 +304,9 @@ where
                         let padded = crate::crypto::padding::pad(&frame);
                         let mut ct = vec![0u8; padded.len() + 16];
                         if let Ok(n) = session.encrypt(&padded, &mut ct) {
-                            if write_frame(&mut wr, &ct[..n]).await.is_err() {
+                            if write_frame(&mut wr, &ct[..n]).await.is_err()
+                                || flush_writer(&mut wr).await.is_err()
+                            {
                                 break 'active;
                             }
                         }
@@ -295,6 +322,7 @@ where
                         let mut ct = vec![0u8; padded.len() + 16];
                         if let Ok(n) = session.encrypt(&padded, &mut ct) {
                             let _ = write_frame(&mut wr, &ct[..n]).await;
+                            let _ = flush_writer(&mut wr).await;
                         }
                     }
                     None => {
@@ -312,7 +340,10 @@ where
                             if let Ok(n) = session.encrypt(&padded, &mut ct) {
                                 let _ = tokio::time::timeout(
                                     Duration::from_secs(2),
-                                    write_frame(&mut wr, &ct[..n]),
+                                    async {
+                                        write_frame(&mut wr, &ct[..n]).await?;
+                                        flush_writer(&mut wr).await
+                                    },
                                 ).await;
                             }
                         }
@@ -767,6 +798,7 @@ mod tests {
         let mut scratch = vec![0u8; HS_BUF];
         let n = hs.write_message(&[], &mut scratch).unwrap();
         write_frame(&mut stream, &scratch[..n]).await.unwrap();
+        tokio::io::AsyncWriteExt::flush(&mut stream).await.unwrap();
         let mut buf = vec![0u8; MAX_FRAME_LEN + 16];
         let n = read_frame(&mut stream, &mut buf).await.unwrap();
         hs.read_message(&buf[..n], &mut scratch).unwrap();
@@ -792,6 +824,7 @@ mod tests {
         let mut ct = vec![0u8; padded.len() + 16];
         let n = sess.encrypt(&padded, &mut ct).unwrap();
         write_frame(&mut stream, &ct[..n]).await.unwrap();
+        tokio::io::AsyncWriteExt::flush(&mut stream).await.unwrap();
 
         // Tunggu responder proses FileHeader (ft_rx jadi Some).
         loop {

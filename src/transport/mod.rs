@@ -130,7 +130,6 @@ fn role_from_fp(my_fp: &str, target_fp: &str) -> Role {
 // Publikasi descriptor onion service baru bisa makan ~1-2 menit setelah launch;
 // jendela 5 menit memberi ruang untuk itu + koordinasi dua user menekan Enter.
 const TOR_DIAL_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
-const TOR_DIAL_RETRY_DELAY: Duration = Duration::from_secs(8);
 const TOR_ACCEPT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Bangun koneksi ke peer dengan fallback LAN-first → Tor.
@@ -152,14 +151,86 @@ pub async fn establish(
         LanMode::Auto | LanMode::Off => role_from_fp(my_fp, target_fp),
     };
 
+    let lan_enabled = !matches!(lan, LanMode::Off);
     let tor_available = tor.is_some() && onion.is_some();
 
-    if !matches!(lan, LanMode::Off) {
-        let timeout = match lan {
-            LanMode::Auto if tor_available => Some(LAN_AUTO_TIMEOUT),
-            _ => None,
+    // Bila keduanya tersedia, race LAN dan Tor secara paralel — siapa cepat
+    // dia menang. Menghilangkan latensi 3 detik LAN_AUTO_TIMEOUT yang dulu
+    // selalu ditunggu sebelum fallback ke Tor.
+    if lan_enabled && tor_available {
+        let tor = tor.unwrap();
+        let host = onion.unwrap();
+
+        // SEC-13: inject client auth key sebelum race dimulai.
+        if role == Role::Initiator {
+            if let Some(secret) = our_tor_auth_secret {
+                let _ = tor.register_client_auth_key(host, secret).await;
+            }
+        }
+
+        let lan_fut = async {
+            try_lan(role, my_fp, target_fp, lan, Some(LAN_AUTO_TIMEOUT))
+                .await
+                .map(Conn::Tcp)
         };
-        match try_lan(role, my_fp, target_fp, lan, timeout).await {
+
+        let tor_fut = async {
+            match role {
+                Role::Initiator => {
+                    tor_dial_with_retry(tor, host).await.map(Conn::Tor)
+                }
+                Role::Responder => {
+                    tor.accept_timeout(TOR_ACCEPT_TIMEOUT)
+                        .await
+                        .map(Conn::Tor)
+                        .ok_or(Error::ConnectionClosed)
+                }
+            }
+        };
+
+        // `pin!` kedua future agar bisa dipakai di `select!`.
+        tokio::pin!(lan_fut, tor_fut);
+
+        // Race: siapa selesai duluan dengan Ok, langsung dipakai.
+        // Bila satu gagal, tunggu yang lain. Bila dua-duanya gagal,
+        // kembalikan error terakhir.
+        let mut lan_done = false;
+        let mut tor_done = false;
+        let mut last_err: Option<Error> = None;
+
+        loop {
+            tokio::select! {
+                result = &mut lan_fut, if !lan_done => {
+                    lan_done = true;
+                    match result {
+                        Ok(conn) => return Ok((conn, role)),
+                        Err(e) => {
+                            last_err = Some(e);
+                            if tor_done {
+                                return Err(last_err.unwrap());
+                            }
+                        }
+                    }
+                }
+                result = &mut tor_fut, if !tor_done => {
+                    tor_done = true;
+                    match result {
+                        Ok(conn) => return Ok((conn, role)),
+                        Err(e) => {
+                            last_err = Some(e);
+                            if lan_done {
+                                return Err(last_err.unwrap());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Hanya LAN tersedia (Tor tidak aktif / tidak ada onion address).
+    if lan_enabled {
+        match try_lan(role, my_fp, target_fp, lan, None).await {
             Ok(tcp) => return Ok((Conn::Tcp(tcp), role)),
             Err(e) => {
                 if !tor_available {
@@ -169,17 +240,17 @@ pub async fn establish(
         }
     }
 
+    // Hanya Tor tersedia (LAN dimatikan).
     let tor = tor.ok_or_else(|| Error::Tor("Tor tidak aktif".into()))?;
+    let host = onion.ok_or_else(|| Error::Tor("kontak tidak punya onion address".into()))?;
+    // SEC-13: inject our client auth key sebelum dial.
+    if role == Role::Initiator {
+        if let Some(secret) = our_tor_auth_secret {
+            let _ = tor.register_client_auth_key(host, secret).await;
+        }
+    }
     match role {
         Role::Initiator => {
-            let host =
-                onion.ok_or_else(|| Error::Tor("kontak tidak punya onion address".into()))?;
-            // SEC-13: inject our client auth key sebelum dial agar arti bisa
-            // decrypt descriptor peer yang restricted. Gagal secara diam-diam
-            // — koneksi tetap dicoba (peer mungkin tidak pakai restricted discovery).
-            if let Some(secret) = our_tor_auth_secret {
-                let _ = tor.register_client_auth_key(host, secret).await;
-            }
             tor_dial_with_retry(tor, host).await.map(|ds| (Conn::Tor(ds), role))
         }
         Role::Responder => {
@@ -194,15 +265,21 @@ pub async fn establish(
 
 async fn tor_dial_with_retry(tor: &Arc<TorContext>, host: &str) -> Result<DataStream, Error> {
     let deadline = tokio::time::Instant::now() + TOR_DIAL_TOTAL_TIMEOUT;
+    // Exponential backoff: mulai cepat (2s) lalu melambat (maks 30s).
+    // Retry pertama lebih cepat dari fixed 8s lama — optimal untuk kasus
+    // descriptor sudah ada tapi circuit belum stabil.
+    let mut delay = Duration::from_secs(2);
+    const MAX_DELAY: Duration = Duration::from_secs(30);
 
     loop {
         match tor.connect(host, tor::TOR_VIRTUAL_PORT).await {
             Ok(ds) => return Ok(ds),
             Err(e) => {
-                if tokio::time::Instant::now() + TOR_DIAL_RETRY_DELAY > deadline {
+                if tokio::time::Instant::now() + delay > deadline {
                     return Err(e);
                 }
-                tokio::time::sleep(TOR_DIAL_RETRY_DELAY).await;
+                tokio::time::sleep(delay).await;
+                delay = delay.saturating_mul(2).min(MAX_DELAY);
             }
         }
     }
@@ -233,12 +310,17 @@ async fn try_lan(
         }
     };
 
-    match timeout {
+    let stream = match timeout {
         Some(d) => tokio::time::timeout(d, fut)
             .await
-            .map_err(|_| Error::ConnectionClosed)?,
-        None => fut.await,
-    }
+            .map_err(|_| Error::ConnectionClosed)??,
+        None => fut.await?,
+    };
+
+    // P5: Disable Nagle's algorithm untuk mengurangi latensi small writes
+    // di jalur LAN (misalnya saat mengirim chat message per keystroke atau ping).
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 async fn lan_auto(role: Role, my_fp: &str, target_fp: &str) -> Result<TcpStream, Error> {

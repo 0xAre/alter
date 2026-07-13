@@ -16,6 +16,11 @@ use crate::error::Error;
 pub const MAX_FRAME_LEN: usize = 65535;
 
 /// Tulis satu frame ke `w`. Payload yang melebihi `MAX_FRAME_LEN` ditolak.
+///
+/// **Tidak** memanggil `flush()` — pemanggil bertanggung jawab memanggil
+/// `flush_writer()` di titik-titik yang tepat (setelah pesan chat, setelah
+/// batch chunk file, dst.) agar data benar-benar dikirim ke jaringan.
+/// Ini menghindari flush per-frame yang mahal di koneksi Tor (3-hop circuit).
 pub async fn write_frame<W>(w: &mut W, payload: &[u8]) -> Result<(), Error>
 where
     W: AsyncWriteExt + Unpin,
@@ -23,11 +28,23 @@ where
     if payload.len() > MAX_FRAME_LEN {
         return Err(Error::FrameTooLarge);
     }
-    let len = (payload.len() as u16).to_be_bytes();
-    w.write_all(&len).await?;
-    w.write_all(payload).await?;
-    w.flush().await?;
+    // Gabungkan length prefix + payload dalam satu buffer → satu write_all,
+    // menghindari small-write amplification (2-byte prefix jadi Tor cell sendiri).
+    let len_bytes = (payload.len() as u16).to_be_bytes();
+    let mut combined = Vec::with_capacity(2 + payload.len());
+    combined.extend_from_slice(&len_bytes);
+    combined.extend_from_slice(payload);
+    w.write_all(&combined).await?;
     Ok(())
+}
+
+/// Flush eksplisit — panggil setelah satu pesan chat, setelah batch chunk file,
+/// atau setelah frame kontrol selesai dikirim.
+pub async fn flush_writer<W>(w: &mut W) -> Result<(), Error>
+where
+    W: AsyncWriteExt + Unpin,
+{
+    w.flush().await.map_err(Error::Io)
 }
 
 /// Baca satu frame dari `r` ke dalam `buf`.
@@ -65,6 +82,7 @@ mod tests {
 
         let payload = b"halo dunia terenkripsi";
         write_frame(&mut a, payload).await.unwrap();
+        a.flush().await.unwrap();
 
         let mut buf = vec![0u8; MAX_FRAME_LEN];
         let n = read_frame(&mut b, &mut buf).await.unwrap();
@@ -77,6 +95,7 @@ mod tests {
 
         write_frame(&mut a, b"satu").await.unwrap();
         write_frame(&mut a, b"dua").await.unwrap();
+        a.flush().await.unwrap();
 
         let mut buf = vec![0u8; 64];
         let n1 = read_frame(&mut b, &mut buf).await.unwrap();

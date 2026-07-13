@@ -127,7 +127,7 @@ libc = "0.2"
 [profile.release]
 # Strip debug info for smaller binary; symbols not needed in production
 strip = true
-# Optimize for binary size without sacrificing speed
-opt-level = "z"
+# Optimize for binary size (s) TAPI tetap inline crypto hot paths
+opt-level = "s"
 lto = true
 codegen-units = 1
