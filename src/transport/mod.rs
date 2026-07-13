@@ -196,7 +196,8 @@ pub async fn establish(
         // kembalikan error terakhir.
         let mut lan_done = false;
         let mut tor_done = false;
-        let mut last_err: Option<Error> = None;
+        let mut lan_err: Option<Error> = None;
+        let mut tor_err: Option<Error> = None;
 
         loop {
             tokio::select! {
@@ -205,9 +206,9 @@ pub async fn establish(
                     match result {
                         Ok(conn) => return Ok((conn, role)),
                         Err(e) => {
-                            last_err = Some(e);
+                            lan_err = Some(e);
                             if tor_done {
-                                return Err(last_err.unwrap());
+                                return Err(tor_err.or(lan_err).unwrap_or(Error::ConnectionClosed));
                             }
                         }
                     }
@@ -217,9 +218,9 @@ pub async fn establish(
                     match result {
                         Ok(conn) => return Ok((conn, role)),
                         Err(e) => {
-                            last_err = Some(e);
+                            tor_err = Some(e);
                             if lan_done {
-                                return Err(last_err.unwrap());
+                                return Err(lan_err.or(tor_err).unwrap_or(Error::ConnectionClosed));
                             }
                         }
                     }
