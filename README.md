@@ -10,7 +10,7 @@
 
 **No server. No trace. Just you and who you trust.**
 
-[![Release](https://img.shields.io/badge/release-v0.6.0-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
+[![Release](https://img.shields.io/badge/release-v0.6.1-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.89+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/0xAre/alter/release.yml?style=flat-square)](https://github.com/0xAre/alter/actions)
@@ -215,7 +215,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.6.0
+## Status — v0.6.1
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -232,6 +232,17 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.6.1** — Optimasi Koneksi & Transfer File
+- Perf: koneksi LAN dan Tor kini di-race paralel (dulu selalu tunggu 3s coba
+  LAN dulu sebelum jatuh ke Tor); dialing Tor pakai exponential backoff
+- Perf: `TCP_NODELAY` untuk koneksi LAN; hapus flush per-frame di jalur Tor
+  yang sebelumnya memperbesar overhead tulis-kecil (write amplification)
+- Perf: transfer file kini di-batch per chunk dengan yield point supaya UI TUI
+  tidak macet saat transfer besar berjalan
+- Build: `opt-level` rilis diganti ke `"s"` — inlining kode kripto lebih cepat
+- UI: modal "add contact" dan "rename" dipoles
+- Fix: dua peringatan clippy (collapsible-if, unused assignment) dibersihkan
 
 **v0.6.0** — Perbaikan UX Chat
 - Fix: pesan baru tidak muncul saat layar penuh — perhitungan scroll kini
