@@ -19,6 +19,9 @@ id.key
 # Artefak rilis lokal
 /dist
 
+# Arsip dokumen lokal (draft historis, bukan bagian repo)
+/archive
+
 # Scratch / log
 *.log
 
