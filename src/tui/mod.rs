@@ -327,6 +327,10 @@ pub async fn run(
         app.pm_add_codes.zeroize();
         app.pm_codes_input.zeroize();
         app.migration_bundle = None; // KeyBundle: ZeroizeOnDrop
+        // PS (v0.7): presence = metadata sosial (kapan terakhir sesi dengan
+        // siapa) — ikut disapu bersama buffer chat (PS-AC-03).
+        app.presence.clear();
+        app.current_peer_pub = None;
     }
 
     disable_raw_mode()?;

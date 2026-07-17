@@ -64,6 +64,24 @@ pub enum Role {
     Responder,
 }
 
+/// CX (v0.7): fase pembentukan koneksi, dilaporkan best-effort ke UI.
+///
+/// Fakta lokal — apa yang sedang dilakukan proses INI — bukan klaim tentang
+/// kondisi peer ("peer offline" tidak bisa dibuktikan dari gagal dial: bisa
+/// descriptor belum publish, peer belum buka room, atau jaringan).
+///
+/// Emisi WAJIB fire-and-forget (`let _ = tx.send(..)`, tanpa `.await`) supaya
+/// timing race LAN∥Tor di `establish()` tidak berubah sedikit pun.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EstablishPhase {
+    /// mDNS browse/advertise aktif (hanya bila LAN enabled).
+    LanSearching,
+    /// Initiator: percobaan dial Tor ke-N (mulai dari 1).
+    TorDialing { attempt: u32 },
+    /// Responder: onion service siap, menunggu peer melakukan rendezvous.
+    TorWaitingPeer,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum LanMode {
     Auto,
@@ -137,6 +155,9 @@ const TOR_ACCEPT_TIMEOUT: Duration = Duration::from_secs(300);
 /// `our_tor_auth_secret`: secret seed kunci client auth kita (SEC-13). Dipakai
 /// untuk inject ke keystore arti sebelum dial ke onion peer yang punya
 /// restricted discovery. Wajib diisi bila online; None berarti tidak di-inject.
+///
+/// `progress`: kanal opsional pelaporan [`EstablishPhase`] ke UI. Best-effort:
+/// receiver yang di-drop tidak mempengaruhi jalannya koneksi sama sekali.
 pub async fn establish(
     my_fp: &str,
     target_fp: &str,
@@ -144,6 +165,7 @@ pub async fn establish(
     onion: Option<&str>,
     tor: Option<&Arc<TorContext>>,
     our_tor_auth_secret: Option<[u8; 32]>,
+    progress: Option<mpsc::UnboundedSender<EstablishPhase>>,
 ) -> Result<(Conn, Role), Error> {
     let role = match lan {
         LanMode::Dial(_) => Role::Initiator,
@@ -168,6 +190,12 @@ pub async fn establish(
             }
         }
 
+        // CX: fase awal — LAN mulai mencari. Event Tor menyusul dari tor_fut
+        // dan menimpanya di UI (jalur Tor adalah tahap yang panjang).
+        if let Some(tx) = &progress {
+            let _ = tx.send(EstablishPhase::LanSearching);
+        }
+
         let lan_fut = async {
             try_lan(role, my_fp, target_fp, lan, Some(LAN_AUTO_TIMEOUT))
                 .await
@@ -177,9 +205,14 @@ pub async fn establish(
         let tor_fut = async {
             match role {
                 Role::Initiator => {
-                    tor_dial_with_retry(tor, host).await.map(Conn::Tor)
+                    tor_dial_with_retry(tor, host, progress.as_ref())
+                        .await
+                        .map(Conn::Tor)
                 }
                 Role::Responder => {
+                    if let Some(tx) = &progress {
+                        let _ = tx.send(EstablishPhase::TorWaitingPeer);
+                    }
                     tor.accept_timeout(TOR_ACCEPT_TIMEOUT)
                         .await
                         .map(Conn::Tor)
@@ -231,6 +264,9 @@ pub async fn establish(
 
     // Hanya LAN tersedia (Tor tidak aktif / tidak ada onion address).
     if lan_enabled {
+        if let Some(tx) = &progress {
+            let _ = tx.send(EstablishPhase::LanSearching);
+        }
         match try_lan(role, my_fp, target_fp, lan, None).await {
             Ok(tcp) => return Ok((Conn::Tcp(tcp), role)),
             Err(e) => {
@@ -252,9 +288,14 @@ pub async fn establish(
     }
     match role {
         Role::Initiator => {
-            tor_dial_with_retry(tor, host).await.map(|ds| (Conn::Tor(ds), role))
+            tor_dial_with_retry(tor, host, progress.as_ref())
+                .await
+                .map(|ds| (Conn::Tor(ds), role))
         }
         Role::Responder => {
+            if let Some(tx) = &progress {
+                let _ = tx.send(EstablishPhase::TorWaitingPeer);
+            }
             let ds = tor
                 .accept_timeout(TOR_ACCEPT_TIMEOUT)
                 .await
@@ -264,15 +305,34 @@ pub async fn establish(
     }
 }
 
-async fn tor_dial_with_retry(tor: &Arc<TorContext>, host: &str) -> Result<DataStream, Error> {
+// CX-D04: cap backoff dial. Dulu 30s — dirapatkan ke 15s supaya jendela
+// "descriptor peer sudah publish tapi dialer sedang tidur panjang" maksimal
+// 15 dtk, bukan 30. Deadline total (TOR_DIAL_TOTAL_TIMEOUT) TIDAK berubah;
+// ini murni pacing retry, bukan timeout keamanan.
+const TOR_DIAL_MAX_DELAY: Duration = Duration::from_secs(15);
+
+/// Delay retry berikutnya: eksponensial ×2, dipangkas di [`TOR_DIAL_MAX_DELAY`].
+fn next_dial_backoff(delay: Duration) -> Duration {
+    delay.saturating_mul(2).min(TOR_DIAL_MAX_DELAY)
+}
+
+async fn tor_dial_with_retry(
+    tor: &Arc<TorContext>,
+    host: &str,
+    progress: Option<&mpsc::UnboundedSender<EstablishPhase>>,
+) -> Result<DataStream, Error> {
     let deadline = tokio::time::Instant::now() + TOR_DIAL_TOTAL_TIMEOUT;
-    // Exponential backoff: mulai cepat (2s) lalu melambat (maks 30s).
+    // Exponential backoff: mulai cepat (2s) lalu melambat (maks 15s).
     // Retry pertama lebih cepat dari fixed 8s lama — optimal untuk kasus
     // descriptor sudah ada tapi circuit belum stabil.
     let mut delay = Duration::from_secs(2);
-    const MAX_DELAY: Duration = Duration::from_secs(30);
+    let mut attempt: u32 = 0;
 
     loop {
+        attempt += 1;
+        if let Some(tx) = progress {
+            let _ = tx.send(EstablishPhase::TorDialing { attempt });
+        }
         match tor.connect(host, tor::TOR_VIRTUAL_PORT).await {
             Ok(ds) => return Ok(ds),
             Err(e) => {
@@ -280,7 +340,7 @@ async fn tor_dial_with_retry(tor: &Arc<TorContext>, host: &str) -> Result<DataSt
                     return Err(e);
                 }
                 tokio::time::sleep(delay).await;
-                delay = delay.saturating_mul(2).min(MAX_DELAY);
+                delay = next_dial_backoff(delay);
             }
         }
     }
@@ -406,6 +466,52 @@ mod tests {
         let mut buf = [0u8; 5];
         tokio::io::AsyncReadExt::read_exact(&mut accepted, &mut buf).await.unwrap();
         assert_eq!(&buf, b"hello");
+    }
+
+    /// CX-D04: urutan backoff dial Tor harus 2, 4, 8, 15, 15, … — eksponensial
+    /// dengan cap 15 dtk (bukan 30 dtk lama). Mengunci konstanta pacing retry
+    /// lewat test supaya perubahan tak sengaja terlihat.
+    #[test]
+    fn tor_dial_backoff_sequence_caps_at_15s() {
+        let mut delay = Duration::from_secs(2);
+        let mut seq = vec![delay.as_secs()];
+        for _ in 0..4 {
+            delay = next_dial_backoff(delay);
+            seq.push(delay.as_secs());
+        }
+        assert_eq!(seq, vec![2, 4, 8, 15, 15]);
+    }
+
+    /// CX-AC-02: kanal progress bersifat best-effort — receiver yang di-drop
+    /// TIDAK boleh mempengaruhi keberhasilan `establish()`. Dites lewat jalur
+    /// LAN dial langsung (tanpa Tor) ke listener lokal.
+    #[tokio::test]
+    async fn establish_succeeds_with_dropped_progress_receiver() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // Terima satu koneksi lalu tahan sebentar agar establish selesai.
+            let _conn = listener.accept().await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+
+        let (tx, rx) = mpsc::unbounded_channel::<EstablishPhase>();
+        drop(rx); // receiver dibuang SEBELUM establish berjalan
+
+        let result = establish(
+            "aaaa",
+            "bbbb",
+            LanMode::Dial(addr),
+            None,
+            None,
+            None,
+            Some(tx),
+        )
+        .await;
+        assert!(
+            result.is_ok(),
+            "establish harus sukses walau receiver progress sudah di-drop"
+        );
     }
 
     /// Koneksi yang langsung ditutup (EOF, bukan diam) harus tetap diserahkan

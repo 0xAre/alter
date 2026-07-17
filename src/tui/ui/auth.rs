@@ -26,12 +26,19 @@ pub(super) fn render_splash(f: &mut Frame, _app: &App) {
     let area = f.area();
     f.render_widget(Clear, area);
 
-    // Logo 6 baris + 1 gap + subtitle 1 = 8 baris total
-    let card = centered_rect_abs(50, 8, area);
+    // Logo 6 baris + 1 gap + subtitle 1 + 1 gap + versi 1 = 10 baris total
+    let card = centered_rect_abs(50, 10, area);
     let mut lines = render_logo_lines();
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "secure • encrypted • sovereign",
+        Style::default().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    // VER (v0.7): angka polos tanpa wordmark — nomor versi sendirian tidak
+    // mengidentifikasi aplikasi (penyamaran v0.6.0 tetap terjaga).
+    lines.push(Line::from(Span::styled(
+        format!("v{}", crate::VERSION),
         Style::default().fg(DIM),
     )));
 
@@ -341,6 +348,12 @@ pub(super) fn render_onboard(f: &mut Frame, _app: &App) {
     render_footer(
         f,
         area,
-        Line::from(vec![d(" "), k("[Tombol apa pun]"), d(" lanjut ke aplikasi")]),
+        // VER (v0.7): versi di footer onboarding — angka polos tanpa wordmark.
+        Line::from(vec![
+            d(" "),
+            k("[Tombol apa pun]"),
+            d(" lanjut ke aplikasi"),
+            Span::styled(format!("   ·   v{}", crate::VERSION), Style::default().fg(DIM)),
+        ]),
     );
 }

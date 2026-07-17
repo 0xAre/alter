@@ -21,6 +21,31 @@ use super::modals::{
 use super::super::app::App;
 use super::super::types::{FileTransferUiState, Mode, NotifLevel, RoomPage, RoomState, Who};
 use super::super::chat::{parse_reply_text, BLUR_KEEP_RECENT};
+use crate::transport::EstablishPhase;
+
+/// CX (v0.7): label pendek fase koneksi untuk status header (ruang sempit).
+fn connect_phase_short(phase: Option<EstablishPhase>) -> String {
+    match phase {
+        Some(EstablishPhase::LanSearching) => "LAN…".into(),
+        Some(EstablishPhase::TorDialing { attempt }) => format!("Tor #{attempt}"),
+        Some(EstablishPhase::TorWaitingPeer) => "menunggu peer".into(),
+        None => "menghubungkan".into(),
+    }
+}
+
+/// CX (v0.7): kalimat penuh fase koneksi untuk area chat (ruang lega).
+fn connect_phase_long(phase: Option<EstablishPhase>) -> String {
+    match phase {
+        Some(EstablishPhase::LanSearching) => "Mencari peer via LAN…".into(),
+        Some(EstablishPhase::TorDialing { attempt }) => {
+            format!("Menghubungi via Tor (percobaan {attempt})…")
+        }
+        Some(EstablishPhase::TorWaitingPeer) => {
+            "Menunggu peer terhubung via Tor…".into()
+        }
+        None => "Menghubungkan…".into(),
+    }
+}
 
 pub(super) fn render_main(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -170,7 +195,16 @@ pub(super) fn render_header(f: &mut Frame, app: &App, area: Rect) {
         let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
         pill(format!(" {spinner} UPDATING "), WARNING)
     } else if app.tor_active() {
-        pill(" ◉ ONLINE ".to_string(), ACCENT)
+        // CX (v0.7): ONLINE hanya bila descriptor diyakini ter-publish
+        // (status_events arti). Sebelumnya badge menyala begitu launch_service
+        // return — padahal publikasi descriptor berlanjut 1-2 menit dan peer
+        // belum bisa menemukan kita → user dial prematur lalu mengira macet.
+        if app.tor_reachable() {
+            pill(" ◉ ONLINE ".to_string(), ACCENT)
+        } else {
+            let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
+            pill(format!(" {spinner} PUBLISHING "), WARNING)
+        }
     } else if app.tor_connecting {
         let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
         // Elapsed time di pill: bootstrap+launch Tor normalnya 30-60 dtk —
@@ -195,10 +229,25 @@ pub(super) fn render_header(f: &mut Frame, app: &App, area: Rect) {
     } else {
         match app.room {
             RoomState::None => Span::styled("○ idle", Style::default().fg(DIM)),
-            RoomState::Connecting | RoomState::Handshaking => {
+            RoomState::Connecting => {
+                // CX (v0.7): fase granular + elapsed, bukan spinner buta —
+                // pola sama dengan `LINKING Ns` (v0.5.7).
+                let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
+                let peer = app.peer_name.as_deref().unwrap_or("peer");
+                let phase = connect_phase_short(app.connect_phase);
+                let label = match app.connect_elapsed_secs() {
+                    Some(s) => format!("{spinner} {peer} · {phase} · {s}s"),
+                    None => format!("{spinner} {peer} · {phase}"),
+                };
+                Span::styled(label, Style::default().fg(WARNING))
+            }
+            RoomState::Handshaking => {
                 let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
                 Span::styled(
-                    format!("{spinner} {}", app.peer_name.as_deref().unwrap_or("peer")),
+                    format!(
+                        "{spinner} {} · handshake…",
+                        app.peer_name.as_deref().unwrap_or("peer")
+                    ),
                     Style::default().fg(WARNING),
                 )
             }
@@ -293,20 +342,53 @@ pub(super) fn render_contacts(f: &mut Frame, app: &App, area: Rect) {
             .enumerate()
             .map(|(i, c)| {
                 let selected = i == app.selected;
-                let marker = if c.onion.is_some() { "◎" } else { "○" };
-                let nick = truncate_nick(&c.nickname, 18);
+                // PS (v0.7): tiga status pasif — ● sesi aktif dengan kita
+                // sekarang, label waktu "terakhir sesi run ini", atau polos
+                // (tidak diketahui — TANPA klaim "offline", PS-AC-01).
+                let is_active = app.room == RoomState::Open
+                    && app.current_peer_pub == Some(c.ed25519_pub);
+                let presence = if is_active {
+                    None
+                } else {
+                    app.presence_label(&c.ed25519_pub)
+                };
+                // Nick dipendekkan bila ada label waktu agar muat di sidebar.
+                let nick_max = if presence.is_some() { 12 } else { 18 };
+                let nick = truncate_nick(&c.nickname, nick_max);
+                let marker = if is_active {
+                    "●"
+                } else if c.onion.is_some() {
+                    "◎"
+                } else {
+                    "○"
+                };
+                let presence_span = match &presence {
+                    Some(label) => Span::styled(
+                        format!(" · {label}"),
+                        Style::default().fg(DIM),
+                    ),
+                    None => Span::raw(""),
+                };
 
                 if selected {
+                    let m_style = if is_active {
+                        Style::default().fg(SUCCESS)
+                    } else {
+                        Style::default().fg(ACCENT)
+                    };
                     ListItem::new(Line::from(vec![
                         Span::styled("▸ ", Style::default().fg(ACCENT)),
-                        Span::styled(marker, Style::default().fg(ACCENT)),
+                        Span::styled(marker, m_style),
                         Span::styled(
                             format!("  {nick}"),
                             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
                         ),
+                        presence_span,
                     ]))
                 } else {
-                    let m_style = if c.onion.is_some() {
+                    let m_style = if is_active {
+                        Style::default().fg(SUCCESS)
+                    } else if c.onion.is_some() {
                         Style::default().fg(ACCENT)
                     } else {
                         Style::default().fg(DIM)
@@ -315,6 +397,7 @@ pub(super) fn render_contacts(f: &mut Frame, app: &App, area: Rect) {
                         Span::raw("  "),
                         Span::styled(marker, m_style),
                         Span::styled(format!("  {nick}"), Style::default().fg(TEXT)),
+                        presence_span,
                     ]))
                 }
             })
@@ -505,17 +588,38 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     // tambahannya otomatis terhitung oleh line_count di bawah.
     if matches!(app.room, RoomState::Connecting | RoomState::Handshaking) {
         let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("  {spinner}  Menghubungkan ke {peer}…"),
-                Style::default().fg(WARNING),
-            ),
-        ]));
+        // CX (v0.7): tahapan nyata + elapsed, bukan "Menghubungkan…" buta.
+        let headline = if app.room == RoomState::Handshaking {
+            format!("  {spinner}  Handshake terenkripsi dengan {peer}…")
+        } else {
+            let phase = connect_phase_long(app.connect_phase);
+            match app.connect_elapsed_secs() {
+                Some(s) => format!("  {spinner}  {phase} ({s} dtk)"),
+                None => format!("  {spinner}  {phase}"),
+            }
+        };
+        lines.push(Line::from(Span::styled(
+            headline,
+            Style::default().fg(WARNING),
+        )));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "  Menunggu peer masuk sesi. Peer harus juga menekan Enter.",
             Style::default().fg(DIM),
         )));
+        // Koneksi pertama via Tor memang bisa lama (publikasi descriptor onion
+        // 1-2 menit) — katakan apa adanya supaya tunggu wajar tidak terlihat
+        // seperti aplikasi macet. Muncul hanya bila fase Tor & sudah > 20 dtk.
+        if matches!(
+            app.connect_phase,
+            Some(EstablishPhase::TorDialing { .. }) | Some(EstablishPhase::TorWaitingPeer)
+        ) && app.connect_elapsed_secs().unwrap_or(0) > 20
+        {
+            lines.push(Line::from(Span::styled(
+                "  Koneksi pertama via Tor bisa butuh 1-2 menit (publikasi alamat onion).",
+                Style::default().fg(DIM),
+            )));
+        }
     }
 
     let para = Paragraph::new(lines).wrap(Wrap { trim: false });

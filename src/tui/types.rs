@@ -75,6 +75,17 @@ pub(crate) enum RoomPage {
     Waiting,
 }
 
+/// PS (v0.7): presence pasif per kontak — RAM-only, per-run, TANPA kanal
+/// jaringan baru (PS-D01/PS-D04). Data hanya lahir dari sesi yang benar-benar
+/// terjadi (handshake Noise_IK sukses = identitas terbukti kriptografis).
+/// Tidak pernah ditulis ke disk; hilang saat aplikasi ditutup; dibersihkan
+/// saat panic-wipe.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PresenceInfo {
+    /// Tick terakhir sesi dengan kontak ini terbuka/aktif/tertutup (run ini).
+    pub last_session_tick: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RoomState {
     None,

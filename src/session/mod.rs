@@ -62,6 +62,10 @@ pub enum SessionState {
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
     StateChanged(SessionState),
+    /// CX (v0.7): fase pembentukan koneksi dari `transport::establish()`.
+    /// Dikirim oleh forwarder di task koneksi TUI — `run_session` tidak pernah
+    /// mengirim varian ini (state machine sesi tidak berubah).
+    ConnectProgress(crate::transport::EstablishPhase),
     /// Pesan plaintext yang diterima dari peer.
     Message(String),
     /// Peer menutup koneksi (keluar dari room).

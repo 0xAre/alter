@@ -295,6 +295,11 @@ fn start_connection(
 
     app.mode = Mode::InRoom;
     app.room = RoomState::Connecting;
+    // CX: mulai hitung elapsed & reset fase — status granular selama Connecting.
+    app.connect_phase = None;
+    app.connect_started_tick = Some(app.tick_count);
+    // PS: identitas kontak room ini — kunci update presence pasca-handshake.
+    app.current_peer_pub = Some(contact.ed25519_pub);
     app.peer_name = Some(contact.nickname.clone());
     app.messages.clear();
     // Indeks pencarian menunjuk ke riwayat yang baru saja dibuang.
@@ -321,6 +326,19 @@ fn start_connection(
     // SEC-13: sertakan our_tor_auth_secret untuk inject ke arti keystore saat dial.
     let our_auth_secret = keys.tor_client_auth_secret;
 
+    // CX: kanal progress dari establish() → forwarder kecil → SessionEvent.
+    // Forwarder mati sendiri saat establish selesai (sender progress di-drop)
+    // atau saat UI menutup room (e_tx penerima sudah tiada → send gagal).
+    let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<transport::EstablishPhase>();
+    let e_tx_progress = e_tx.clone();
+    tokio::spawn(async move {
+        while let Some(phase) = progress_rx.recv().await {
+            if e_tx_progress.send(SessionEvent::ConnectProgress(phase)).is_err() {
+                break;
+            }
+        }
+    });
+
     let handle = tokio::spawn(async move {
         let _ = e_tx.send(SessionEvent::StateChanged(SessionState::Connecting));
         match transport::establish(
@@ -330,6 +348,7 @@ fn start_connection(
             onion.as_deref(),
             tor.as_ref(),
             Some(our_auth_secret),
+            Some(progress_tx),
         )
         .await
         {
@@ -452,8 +471,16 @@ fn leave_room(
     *out_tx = None;
     app.conn_task = None;
     *ev_rx = None;
+    // PS: keluar dari sesi yang terbuka = kontak masih online barusan.
+    // Dicatat SEBELUM room di-reset (guard butuh RoomState::Open).
+    if app.room == RoomState::Open {
+        app.touch_presence();
+    }
     app.mode = Mode::Browsing;
     app.room = RoomState::None;
+    app.connect_phase = None;
+    app.connect_started_tick = None;
+    app.current_peer_pub = None;
     app.peer_name = None;
     app.input.clear();
     app.messages.clear();
@@ -917,14 +944,23 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
     match se {
         SessionEvent::StateChanged(state) => match state {
             SessionState::Connecting => { app.room = RoomState::Connecting; }
-            SessionState::Handshaking => { app.room = RoomState::Handshaking; }
+            SessionState::Handshaking => {
+                app.room = RoomState::Handshaking;
+                // CX: transport sudah tersambung — fase establish tak relevan lagi.
+                app.connect_phase = None;
+            }
             SessionState::Active => {
                 app.room = RoomState::Open;
+                app.connect_phase = None;
+                app.connect_started_tick = None;
+                // PS: handshake sukses = kontak terbukti online barusan.
+                app.touch_presence();
                 push_chat_line(app, ChatLine::system("Sesi aman terbuka.".into()));
             }
             SessionState::Closed => {
                 if app.room == RoomState::Open {
                     app.room = RoomState::Closed;
+                    app.touch_presence();
                 }
                 app.file_transfer = FileTransferUiState::None;
                 app.send_file_buffer.clear();
@@ -940,9 +976,18 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 app.unread_below = 0;
             }
         },
+        // CX (v0.7): fase establish hanya relevan selama Connecting — event yang
+        // datang terlambat (race dengan transisi state) diabaikan diam-diam.
+        SessionEvent::ConnectProgress(phase) => {
+            if app.room == RoomState::Connecting {
+                app.connect_phase = Some(phase);
+            }
+        }
         SessionEvent::Message(text) => push_chat_line(app, ChatLine::peer(text)),
         SessionEvent::PeerLeft => {
             app.room = RoomState::PeerLeft;
+            // PS: PeerLeft hanya dikirim dari active loop — sesi pernah terbuka.
+            app.touch_presence();
             app.file_transfer = FileTransferUiState::None;
             app.send_file_buffer.clear();
             app.peer_ft_capable = false;
@@ -956,7 +1001,14 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             push_chat_line(app, ChatLine::system("Peer keluar dari sesi.".into()));
         }
         SessionEvent::Error(e) => {
+            // PS: hanya bila sesi sempat terbuka (identitas sudah terverifikasi)
+            // — error saat Connecting/Handshaking TIDAK menyentuh presence.
+            if app.room == RoomState::Open {
+                app.touch_presence();
+            }
             app.room = RoomState::Closed;
+            app.connect_phase = None;
+            app.connect_started_tick = None;
             app.file_transfer = FileTransferUiState::None;
             app.send_file_buffer.clear();
             app.peer_ft_capable = false;

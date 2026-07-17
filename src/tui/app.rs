@@ -16,8 +16,8 @@ use crate::transport::obfs4::Obfs4Status;
 use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use super::types::{
-    ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel, RoomPage,
-    RoomState, Screen, UnlockComputed,
+    ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel,
+    PresenceInfo, RoomPage, RoomState, Screen, UnlockComputed,
 };
 
 /// Material identitas milik sendiri (tersedia setelah unlock).
@@ -107,6 +107,20 @@ pub(crate) struct App {
     pub selected: usize,
     pub mode: Mode,
     pub room: RoomState,
+    /// CX (v0.7): fase koneksi terakhir yang dilaporkan `transport::establish()`
+    /// selama `RoomState::Connecting` — dasar status granular di UI (LAN
+    /// mencari / dial Tor percobaan ke-N / menunggu peer). None = belum ada
+    /// laporan (tampilkan teks generik).
+    pub connect_phase: Option<crate::transport::EstablishPhase>,
+    /// Tick saat percobaan koneksi room dimulai — untuk elapsed di status,
+    /// pola sama dengan `tor_connecting_start_tick` (v0.5.7).
+    pub connect_started_tick: Option<u64>,
+    /// PS (v0.7): ed25519 pubkey kontak room saat ini — kunci update presence.
+    pub current_peer_pub: Option<[u8; 32]>,
+    /// PS (v0.7): presence pasif per kontak, keyed ed25519 pubkey. RAM-only,
+    /// per-run; TIDAK pernah diserialisasi ke disk (PS-D04) dan TIDAK memicu
+    /// koneksi jaringan apa pun (PS-D01) — murni derivat sesi yang terjadi.
+    pub presence: std::collections::HashMap<[u8; 32], PresenceInfo>,
     pub peer_name: Option<String>,
     pub messages: Vec<ChatLine>,
     pub input: String,
@@ -293,6 +307,10 @@ impl App {
             selected: 0,
             mode: Mode::Browsing,
             room: RoomState::None,
+            connect_phase: None,
+            connect_started_tick: None,
+            current_peer_pub: None,
+            presence: std::collections::HashMap::new(),
             peer_name: None,
             messages: Vec::new(),
             input: String::new(),
@@ -366,6 +384,44 @@ impl App {
     pub fn tor_connecting_elapsed_secs(&self) -> Option<u64> {
         self.tor_connecting_start_tick
             .map(|start| self.tick_count.saturating_sub(start) / 10)
+    }
+
+    /// CX (v0.7): detik berlalu sejak percobaan koneksi room dimulai.
+    pub fn connect_elapsed_secs(&self) -> Option<u64> {
+        self.connect_started_tick
+            .map(|start| self.tick_count.saturating_sub(start) / 10)
+    }
+
+    /// CX (v0.7): onion service jalan DAN diyakini reachable (descriptor
+    /// ter-publish). Badge ONLINE hanya untuk kondisi ini; service yang masih
+    /// publikasi descriptor tampil sebagai PUBLISHING.
+    pub fn tor_reachable(&self) -> bool {
+        self.tor.as_ref().is_some_and(|t| t.service_reachable())
+    }
+
+    /// PS (v0.7): catat "barusan ada sesi" dengan kontak room saat ini.
+    /// Dipanggil pada Active/PeerLeft/Closed — semuanya pasca-handshake, jadi
+    /// identitas kontak sudah terbukti kriptografis (bukan sekadar dial).
+    pub fn touch_presence(&mut self) {
+        if let Some(pk) = self.current_peer_pub {
+            self.presence
+                .insert(pk, PresenceInfo { last_session_tick: self.tick_count });
+        }
+    }
+
+    /// PS (v0.7): label waktu kasar "terakhir sesi" untuk daftar kontak.
+    /// Sengaja kasar (bukan timestamp presisi) dan tanpa kata "offline" —
+    /// ALTER tidak tahu kontak offline dan tidak boleh mengaku tahu.
+    pub fn presence_label(&self, ed25519_pub: &[u8; 32]) -> Option<String> {
+        let info = self.presence.get(ed25519_pub)?;
+        let secs = self.tick_count.saturating_sub(info.last_session_tick) / 10;
+        Some(if secs < 60 {
+            "baru saja".to_string()
+        } else if secs < 3600 {
+            format!("{} mnt", secs / 60)
+        } else {
+            format!("{} jam", secs / 3600)
+        })
     }
 
     /// MEM-1/SEC-04: kunci halaman memori berisi secret ke RAM SETELAH secret

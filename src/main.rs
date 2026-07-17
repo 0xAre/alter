@@ -105,6 +105,13 @@ impl Args {
                     process_name = Some(it.next().ok_or("--process-name butuh argumen nama")?.to_string());
                 }
                 "--tor" => {} // diterima tapi no-op: online sudah default
+                // VER (v0.7): cetak versi lalu keluar sukses — tanpa menyentuh
+                // vault/Tor/jaringan. exit 0 (konvensi --version), beda dari
+                // jalur Err(help_text()) yang exit 2.
+                "--version" | "-V" => {
+                    println!("alter {}", alter::VERSION);
+                    std::process::exit(0);
+                }
                 "-h" | "--help" => return Err(help_text()),
                 other => return Err(format!("argumen tidak dikenal: {other}\n\n{}", help_text())),
             }
@@ -148,8 +155,9 @@ impl Args {
 }
 
 fn help_text() -> String {
-    "\
-ALTER — serverless encrypted P2P terminal chat
+    format!(
+        "\
+ALTER v{} — serverless encrypted P2P terminal chat
 
 Penggunaan:
   alter [opsi]            Jalankan TUI
@@ -173,6 +181,7 @@ Opsi:
                           konsol (Windows) — `ps aux`/`/proc/<pid>/cmdline`
                           (Linux) dan kolom Task Manager (Windows) TETAP
                           menampilkan baris perintah asli, termasuk flag ini
+  --version, -V           Cetak versi lalu keluar
   -h, --help              Tampilkan bantuan ini
 
 Default: ONLINE via Tor saja (LAN opt-in — pakai --lan untuk discovery lokal).
@@ -180,8 +189,9 @@ Tor bootstrap di latar belakang — TUI langsung jalan, badge berubah saat siap.
 Passphrase id dibaca dari env ALTER_PASSPHRASE (dihapus dari environment
 proses ini segera setelah dibaca). Peringatan: passphrase via env var tetap
 bisa terbaca proses lain lewat /proc/<pid>/environ dan terwariskan ke child
-process — pakai hanya untuk automasi tepercaya, bukan mesin bersama."
-        .to_string()
+process — pakai hanya untuk automasi tepercaya, bukan mesin bersama.",
+        alter::VERSION
+    )
 }
 
 /// Base direktori sementara untuk state Tor ephemeral (AF-1d). Deterministik
@@ -392,6 +402,7 @@ async fn real_main(args: Args) -> Result<(), Error> {
         println!("  Fingerprint:  {fp_grouped}");
         println!("  Transport:    {transport}");
         println!("  Vault:        {}", args.vault_path.display());
+        println!("  Versi:        v{}", alter::VERSION);
         println!();
         if onion.is_none() {
             println!("  (LAN-only — mode --offline. Tanpa --offline, invite menyertakan onion.)");

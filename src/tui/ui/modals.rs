@@ -436,6 +436,20 @@ pub(super) fn render_invite_popup(f: &mut Frame, app: &App, area: Rect) {
         format!("Fingerprint: {}", format_fingerprint(&fp)),
         Style::default().fg(DIM),
     )));
+    // CX (v0.7): service jalan tapi descriptor belum diyakini ter-publish —
+    // peer yang memakai invite ini kemungkinan belum bisa menghubungi kita.
+    // Katakan jujur, jangan biarkan user mengira koneksi harusnya instan.
+    if app.tor_active() && !app.tor_reachable() {
+        text.push(Line::from(""));
+        text.push(Line::from(Span::styled(
+            "Status PUBLISHING: alamat onion sedang dipublikasikan ke jaringan Tor",
+            Style::default().fg(DIM),
+        )));
+        text.push(Line::from(Span::styled(
+            "(±1-2 menit). Peer baru bisa menghubungimu setelah status ONLINE.",
+            Style::default().fg(DIM),
+        )));
+    }
     if !app.tor_active() {
         text.push(Line::from(""));
         if app.tor_connecting {

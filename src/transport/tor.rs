@@ -17,7 +17,7 @@ use arti_client::config::CfgPath;
 use arti_client::{DataStream, TorClient, TorClientConfig};
 use futures::StreamExt as _;
 use safelog::DisplayRedacted as _;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tor_cell::relaycell::msg::Connected;
 use tor_error::{ErrorKind, HasKind as _};
 use tor_hscrypto::pk::HsClientDescEncSecretKey;
@@ -45,6 +45,12 @@ pub struct TorContext {
     _service: Arc<RunningOnionService>,
     pub onion_address: String,
     incoming: Mutex<mpsc::Receiver<DataStream>>,
+    /// CX (v0.7): apakah onion service *diyakini* fully reachable — descriptor
+    /// ter-publish & intro points siap (`State::Running`/`DegradedReachable`
+    /// dari status_events arti). `launch_onion_service()` return ≠ reachable:
+    /// publikasi descriptor berlanjut 1-2 menit setelahnya, dan badge ONLINE
+    /// yang menyala sebelum itu membuat user dial prematur.
+    reachable: watch::Receiver<bool>,
 }
 
 /// NET-4: batas antrian stream masuk. Channel bounded memberi backpressure ke
@@ -143,6 +149,17 @@ impl TorContext {
         tokio::time::timeout(timeout, rx.recv()).await.ok().flatten()
     }
 
+    /// CX (v0.7): apakah onion service diyakini fully reachable oleh klien
+    /// (descriptor ter-publish, intro points siap). `false` = service berjalan
+    /// tapi peer kemungkinan besar belum bisa menemukannya (fase publikasi).
+    ///
+    /// Nilai berasal dari `status_events()` arti; bila stream status berhenti,
+    /// nilai terakhir dipertahankan (best-effort, bukan jaminan dua arah —
+    /// arti sendiri menyebut ini "believed to be reachable").
+    pub fn service_reachable(&self) -> bool {
+        *self.reachable.borrow()
+    }
+
     /// Launch onion service pada client yang sudah ter-bootstrap.
     ///
     /// Pemanggil WAJIB memastikan tidak ada `TorContext` lain (nickname sama)
@@ -209,11 +226,27 @@ impl TorContext {
             }
         });
 
+        // CX (v0.7): pantau status service → flag reachable. Stream status
+        // adalah watch receiver mandiri (tidak meminjam service); task berhenti
+        // sendiri saat service di-drop (stream berakhir) atau TorContext
+        // di-drop (send gagal). Nilai awal diambil dari status saat ini.
+        let (reach_tx, reach_rx) =
+            watch::channel(service.status().state().is_fully_reachable());
+        let mut status_stream = service.status_events();
+        tokio::spawn(async move {
+            while let Some(st) = status_stream.next().await {
+                if reach_tx.send(st.state().is_fully_reachable()).is_err() {
+                    break;
+                }
+            }
+        });
+
         Ok(Arc::new(Self {
             client,
             _service: service,
             onion_address,
             incoming: Mutex::new(in_rx),
+            reachable: reach_rx,
         }))
     }
 }
