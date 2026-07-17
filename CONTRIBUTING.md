@@ -51,8 +51,11 @@ Buka [Issue](https://github.com/0xAre/alter/issues) dengan:
 
 Buka Issue dengan label `enhancement`. Sertakan:
 - Use case yang jelas — *siapa* yang butuh, dan *mengapa*
-- Apakah ini masuk roadmap (lihat `PRD-alter-v0.3.md`)
-- Apakah ada trade-off keamanan yang perlu dipertimbangkan
+- Apakah ini masuk roadmap (lihat [ROADMAP-v0.7.md](ROADMAP-v0.7.md) dan PRD terbaru
+  [PRD-alter-v0.7.md](PRD-alter-v0.7.md); PRD lama v0.2–v0.5 adalah arsip keputusan)
+- Apakah ada trade-off keamanan yang perlu dipertimbangkan (lihat
+  [THREAT-MODEL.md](THREAT-MODEL.md) — beberapa "kekurangan" adalah keputusan sadar
+  yang locked, mis. tanpa pesan offline, tanpa presence broadcast)
 
 ### Pull Requests
 
@@ -186,34 +189,49 @@ Kedua instance pakai vault berbeda (`--vault /tmp/a.key` dan `--vault /tmp/b.key
 ```
 alter/
 ├── src/
-│   ├── main.rs              # Entry point: CLI args, bootstrap, spawn TUI
-│   ├── error.rs             # Error enum terpusat (ambigu on purpose untuk oracle-safety)
+│   ├── lib.rs                    # Root lib (VERSION, ekspor modul) — bin & fuzz duduk di atasnya
+│   ├── main.rs                   # Binary: CLI parsing manual (tanpa clap) + wiring TUI
+│   ├── error.rs                  # Error enum terpusat (ambigu on purpose untuk oracle-safety)
+│   ├── platform.rs               # mlock/madvise, disable core dump, nama proses per-OS
 │   │
 │   ├── identity/
-│   │   ├── keypair.rs       # IdentityKey (Ed25519), NoiseKey (X25519), KeyBundle
-│   │   └── vault.rs         # Enkripsi/dekripsi vault: Argon2id + ChaCha20-Poly1305
+│   │   ├── keypair.rs            # IdentityKey (Ed25519), NoiseKey (X25519), KeyBundle
+│   │   ├── vault.rs              # Vault v1/v2/v3: Argon2id + ChaCha20-Poly1305, v3 = 32 slot tanpa oracle
+│   │   └── pm.rs                 # Password Manager decoy (entri PM per slot)
 │   │
 │   ├── crypto/
-│   │   └── handshake.rs     # HandshakeSession + EncryptedSession (wrapper snow)
+│   │   ├── handshake.rs          # HandshakeSession + EncryptedSession (wrapper snow, Noise_IK)
+│   │   └── padding.rs            # Padding blok 256-byte (samarkan panjang pesan)
 │   │
 │   ├── contacts/
-│   │   └── mod.rs           # Contact struct, invite encode/decode, enkripsi file kontak
+│   │   └── mod.rs                # Contact, invite v2 encode/decode, enkripsi file kontak (HKDF)
 │   │
 │   ├── session/
-│   │   └── mod.rs           # run_session(): state machine Connecting→Handshaking→Active→Closed
+│   │   ├── mod.rs                # run_session(): handshake → active loop (frame bertipe)
+│   │   └── file_transfer.rs      # FT-01: chunking, SHA-256 verify, timeout dinamis
 │   │
 │   ├── transport/
-│   │   ├── mod.rs           # establish(): orkestrasi LAN-first → Tor fallback
-│   │   ├── frame.rs         # Framing: [2-byte length][payload]
-│   │   ├── lan.rs           # mDNS discovery + TCP helper
-│   │   └── tor.rs           # TorContext: bootstrap, onion service, connect/accept
+│   │   ├── mod.rs                # establish(): race paralel LAN ∥ Tor + progress fase (EstablishPhase)
+│   │   ├── frame.rs              # Framing: [2-byte length][payload]
+│   │   ├── lan.rs                # mDNS discovery + TCP helper (opt-in via --lan)
+│   │   ├── tor.rs                # TorContext: bootstrap, onion service, restricted discovery, status reachability
+│   │   └── obfs4.rs              # Deteksi biner lyrebird/obfs4proxy (badge saja — PT belum aktif)
 │   │
 │   └── tui/
-│       ├── mod.rs           # App state, event loop, key handlers
-│       └── ui.rs            # Rendering (ratatui widgets, stateless)
+│       ├── mod.rs                # Event loop utama + panic-wipe
+│       ├── app.rs                # App state (koneksi, presence, PM, dsb.)
+│       ├── auth.rs / chat.rs / contact.rs / pm.rs / clipboard.rs   # Key handler per layar
+│       ├── types.rs              # Enum/struct kecil bersama (Screen, RoomState, PresenceInfo, …)
+│       └── ui/                   # Rendering murni &App → widget (main, auth, modals, pm, image, theme)
 │
-├── PRD-alter-v0.3.md        # Product Requirements Document (spec resmi)
-├── Cargo.toml               # Dependencies
+├── fuzz/                         # cargo-fuzz targets (crate terpisah, lihat fuzz/README.md)
+├── PRD-alter-v0.7.md             # PRD aktif (v0.2–v0.5 = arsip keputusan yang tetap berlaku)
+├── PLAN-IMPLEMENTASI-v0.7.md     # Rencana eksekusi per unit + risiko regresi
+├── ROADMAP-v0.7.md               # Milestone M7+ dan kriteria selesai
+├── THREAT-MODEL.md               # Apa yang dilindungi & TIDAK dilindungi (baca sebelum menyentuh crypto)
+├── SECURITY.md                   # Kebijakan pelaporan kerentanan
+├── LAPORAN-AUDIT-KEAMANAN.md     # Riwayat audit internal (Juli 2026)
+├── Cargo.toml
 └── README.md
 ```
 
@@ -230,7 +248,7 @@ alter/
 
 ### Security-First
 
-Semua perubahan yang menyentuh crypto, key material, atau networking **wajib** mempertimbangkan threat model di `PRD-alter-v0.3.md`.
+Semua perubahan yang menyentuh crypto, key material, atau networking **wajib** mempertimbangkan model ancaman di [THREAT-MODEL.md](THREAT-MODEL.md) — termasuk bagian "Keputusan Arsitektur Locked" (beberapa hal sengaja TIDAK diubah karena breaking lintas-peer).
 
 **Aturan wajib:**
 ```rust
@@ -412,7 +430,9 @@ maintainer.
 
 Sebelum membuat perubahan pada `crypto/`, `identity/`, atau `session/`:
 
-1. Baca `PRD-alter-v0.3.md` — terutama bagian Security Tiers
+1. Baca [THREAT-MODEL.md](THREAT-MODEL.md) (model ancaman + keputusan locked) dan
+   PRD terbaru ([PRD-alter-v0.7.md](PRD-alter-v0.7.md)); tabel SEC historis ada di
+   PRD v0.3–v0.4
 2. Buka Issue dulu untuk diskusi arsitektur
 3. Tandai PR dengan label `security-review`
 4. Sertakan analisis dampak terhadap threat model

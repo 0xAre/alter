@@ -105,7 +105,18 @@ seolah aman di sini.
 - **Online presence leak belum tertutup.** Arsitektur full Gosling — yang menyembunyikan *kapan*
   user online/reachable, bukan cuma *dari siapa* — **belum diimplementasikan**. Ini
   known-gap saat ini, di-deferred ke v2. Jangan diklaim sudah aman sampai benar-benar
-  diimplementasikan.
+  diimplementasikan. Rincian yang perlu jujur diketahui (per v0.7):
+  - **Kontak yang sudah authorized dapat mendeteksi kita online.** Accept loop onion service
+    (`handle_rend_requests`, `src/transport/tor.rs`) berjalan terus dan auto-accept rendezvous
+    dari kontak yang punya client-auth key — connect Tor-level yang sukses = aplikasi sedang
+    berjalan. Ini **inheren di arsitektur sejak M5**, bukan regresi baru; restricted discovery
+    membatasinya HANYA ke kontak yang tertaut invite, bukan menghilangkannya.
+  - **Indikator presence di TUI (v0.7) murni pasif** — derivat sesi yang benar-benar terjadi
+    (handshake sukses), RAM-only, per-run, dibersihkan saat panic-wipe, tanpa kanal jaringan
+    baru dan tanpa polling. Ia tidak menambah kebocoran apa pun di jaringan; lihat
+    [PRD-alter-v0.7.md](PRD-alter-v0.7.md) Bagian 6 untuk evaluasi trade-off lengkap, termasuk
+    alasan penolakan permanen presence broadcast/polling otomatis dan status "sedang di room
+    lain" (membocorkan pola komunikasi).
 - **Library protokol Noise (`snow` crate) belum menjalani audit eksternal formal.** Ini adalah
   acknowledged risk yang di luar kendali langsung proyek ALTER — kripto inti ALTER bertumpu
   pada kebenaran implementasi `snow`.
@@ -153,4 +164,6 @@ harus diperbarui bersamaan, bukan dibiarkan menyimpang dari implementasi.
 
 Untuk detail temuan audit lengkap (termasuk yang sudah ditutup dan histori commit perbaikannya),
 lihat [LAPORAN-AUDIT-KEAMANAN.md](LAPORAN-AUDIT-KEAMANAN.md). Untuk spesifikasi fitur dan
-keputusan desain per fitur, lihat [PRD-alter-v0.5.md](PRD-alter-v0.5.md).
+keputusan desain per fitur, lihat PRD terbaru [PRD-alter-v0.7.md](PRD-alter-v0.7.md) — khususnya
+Bagian 6 untuk evaluasi trade-off presence; [PRD-alter-v0.5.md](PRD-alter-v0.5.md) tetap acuan
+untuk spesifikasi file transfer (FT-01).

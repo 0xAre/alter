@@ -3,6 +3,18 @@
 > **Status dokumen:** Draft v1 — 5 Juli 2026
 > **Titik awal:** v0.5.7 (M0–M6 + FT-01 selesai, audit keamanan tuntas semua severity, 89 test)
 > **Base dokumen:** [PRD-alter-v0.5.md](PRD-alter-v0.5.md), [LAPORAN-AUDIT-KEAMANAN.md](LAPORAN-AUDIT-KEAMANAN.md)
+>
+> **Adendum 17 Juli 2026 — tangga versi §5 sudah menyimpang dari kenyataan; exit criteria §2 tetap
+> mengikat.** Rilis aktual setelah dokumen ini ditulis: v0.5.8 (SECURITY.md + THREAT-MODEL.md +
+> install.sh + SHA256SUMS → **RR-6 & RR-7 sebagian besar terpenuhi lebih awal**), v0.6.0 (WS-0
+> selesai: reply UX-02 final + fitur UX lain), v0.6.1 (perf koneksi/transfer), v0.7.0 (scope
+> BARU di luar rencana ini — transparansi koneksi, `--version` [RR-catatan: `alter --version`
+> yang diminta template bug report kini benar-benar ada], presence pasif; lihat
+> [PRD-alter-v0.7.md](PRD-alter-v0.7.md)). Yang MASIH terbuka menuju 1.0: RR-1 (verifikasi
+> Linux/macOS), RR-2 (konfirmasi CI hijau end-to-end), RR-3 (fuzz benar-benar dijalankan),
+> RR-4 (interop dua-peer terdokumentasi — sebagian akan tertutup oleh uji manual M8 di
+> [ROADMAP-v0.7.md](ROADMAP-v0.7.md)), RR-5 (review residual final), dan seluruh WS-6/WS-7.
+> Nomor versi berikutnya menuju 1.0 dibebaskan dari tabel §5 — pegang kriterianya, bukan angkanya.
 
 ---
 

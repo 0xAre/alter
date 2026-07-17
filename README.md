@@ -10,7 +10,7 @@
 
 **No server. No trace. Just you and who you trust.**
 
-[![Release](https://img.shields.io/badge/release-v0.6.1-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
+[![Release](https://img.shields.io/badge/release-v0.7.0-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.89+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/0xAre/alter/release.yml?style=flat-square)](https://github.com/0xAre/alter/actions)
@@ -81,7 +81,7 @@ Passphrase berbeda membuka Password Manager biasa. Tidak ada cara membuktikan AL
 
 **Transfer file terenkripsi** — kirim file hingga 4 GB langsung lewat sesi. SHA-256 end-to-end. Gambar bisa dilihat inline. Tidak ada relay, tidak ada upload ke cloud.
 
-**Password Manager decoy** — satu vault, dua passphrase. Passphrase decoy membuka PM biasa. Plausible deniability bawaan.
+**Password Manager decoy** — satu vault, banyak slot (v3). Setiap passphrase — termasuk yang "salah" — membuka Password Manager fungsional; tidak ada sinyal yang membedakan mana yang membuka chat. Plausible deniability tanpa oracle.
 
 **Reply & scroll history** — balas pesan spesifik dengan kutipan. Scroll riwayat chat dengan PageUp/PageDown.
 
@@ -103,10 +103,12 @@ TRANSPORT
   ├─ LAN : TCP direct via mDNS discovery
   └─ Tor : onion service via arti-client (embedded, tanpa daemon)
 
-VAULT v2 (4096 B)
-  Argon2id KDF + ChaCha20-Poly1305
-  Dual-slot independen: Slot A (PM decoy) · Slot B (ALTER keys)
+VAULT v3 multi-slot (~129 KB)
+  Argon2id KDF + ChaCha20-Poly1305 · 32 slot independen
+  Tanpa oracle: SETIAP passphrase (benar/salah) membuka Password Manager
+  fungsional & persisten — tidak ada sinyal "passphrase salah"
   Tanpa header / magic bytes — indistinguishable from random data
+  Setiap penulisan me-re-randomize seluruh vault, bukan hanya slot berubah
 ```
 
 **Properti keamanan:**
@@ -120,9 +122,11 @@ VAULT v2 (4096 B)
 | Plausible deniability | ✓ Vault tanpa magic bytes, passphrase decoy membuka PM |
 | Encrypted contact list | ✓ Social graph dienkripsi di disk |
 
-> v0.5.3 — sudah lewat audit keamanan internal menyeluruh (lihat
-> [LAPORAN-AUDIT-KEAMANAN.md](LAPORAN-AUDIT-KEAMANAN.md)), belum diaudit
-> pihak ketiga independen. Gunakan dengan pertimbangan risiko yang sesuai.
+> Sudah lewat audit keamanan internal menyeluruh (Juli 2026, per v0.5.3 —
+> lihat [LAPORAN-AUDIT-KEAMANAN.md](LAPORAN-AUDIT-KEAMANAN.md)); rilis
+> setelahnya menjaga temuan tetap tertutup lewat CI (clippy+test+audit).
+> **Belum** diaudit pihak ketiga independen — gunakan dengan pertimbangan
+> risiko yang sesuai. Model ancaman lengkap: [THREAT-MODEL.md](THREAT-MODEL.md).
 
 **⚠ Batas model ancaman (baca sebelum mengandalkan deniability):**
 
@@ -153,6 +157,8 @@ VAULT v2 (4096 B)
 ```
 
 > Kedua pihak perlu menekan `Enter` ke kontak yang sama. Role (Initiator/Responder) ditentukan otomatis dari fingerprint — tidak perlu koordinasi manual.
+
+**Penanda daftar kontak:** `●` sedang sesi denganmu · `◎` kontak Tor · `○` kontak LAN-only · `· N mnt` terakhir sesi dalam run ini (indikator presence bersifat pasif: hanya dari sesi yang benar-benar terjadi, tidak ada polling — ALTER tidak pernah mengklaim kontak "offline").
 
 ### Keybinding
 
@@ -192,6 +198,7 @@ alter id              Cetak invite code lalu keluar
   --listen <port>     Force responder di port ini (untuk testing)
   --dial <ip:port>    Force dial langsung (untuk testing)
   --process-name <n>  Ubah nama proses terlihat (lihat batasan di bawah)
+  --version, -V       Cetak versi lalu keluar
   -h, --help          Tampilkan bantuan
 ```
 
@@ -215,7 +222,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.6.1
+## Status — v0.7.0
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -226,12 +233,37 @@ M4  Polish & audit                                          ✓
 M5  Presence privacy: Restricted Discovery (SEC-13)         ✓
 M6  Password Manager decoy front (vault v2 dual-slot)       ✓
 FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
+M7  Versioning: --version, versi di TUI (v0.7.0)            ✓
+M8  Transparansi koneksi: fase granular + badge jujur       ✓
+M9  Presence pasif terbatas (RAM-only, tanpa kanal baru)    ✓
 ```
 
 <details>
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.7.0** — Transparansi Koneksi, Versioning, & Presence Terbatas
+- Koneksi: status "Menghubungkan…" kini granular — fase nyata (mencari via LAN /
+  menghubungi via Tor percobaan ke-N / menunggu peer) + elapsed detik berjalan,
+  plus hint jujur bahwa koneksi pertama via Tor butuh 1-2 menit (publikasi
+  descriptor onion). Pola yang sama dengan fix `LINKING Ns` di v0.5.7
+- Koneksi: badge Tor kini tiga-fase `LINKING → PUBLISHING → ONLINE` — ONLINE
+  hanya menyala setelah descriptor onion diyakini ter-publish (status nyata
+  dari arti `status_events`), bukan begitu service launch. Sebelumnya user
+  melihat ONLINE, menekan Enter, dan dial pertama pasti gagal tanpa penjelasan
+- Koneksi: cap backoff retry dial Tor dirapatkan 30s → 15s — deteksi kesiapan
+  peer lebih cepat setelah descriptor ter-publish. Deadline total 5 menit,
+  timeout handshake, dan seluruh jaminan keamanan TIDAK berubah
+- Versi: flag `--version`/`-V`, versi di `--help`, output `alter id`, layar
+  splash & onboarding (angka polos tanpa wordmark — penyamaran v0.6.0 terjaga).
+  Sumber tunggal `CARGO_PKG_VERSION`; versi rilis tidak pernah dikirim ke peer
+- Presence pasif per kontak: `●` sedang sesi dengan kamu, `· N mnt` terakhir
+  sesi dalam run ini, polos = tidak diketahui (tanpa klaim "offline"). Murni
+  derivat sesi yang terjadi — RAM-only, hilang saat tutup aplikasi, disapu
+  panic-wipe, nol koneksi jaringan baru, nol polling. Presence broadcast dan
+  status "sedang di room lain" ditolak permanen (bocor pola komunikasi) —
+  lihat PRD-alter-v0.7.md Bagian 6 dan THREAT-MODEL.md
 
 **v0.6.1** — Optimasi Koneksi & Transfer File
 - Perf: koneksi LAN dan Tor kini di-race paralel (dulu selalu tunggu 3s coba
