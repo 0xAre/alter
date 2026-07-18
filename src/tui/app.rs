@@ -17,7 +17,7 @@ use crate::transport::tor::{BootstrappedTor, TorContext};
 
 use super::types::{
     ChatLine, CreateComputed, CreatePhase, FileTransferUiState, Mode, Notification, NotifLevel,
-    PresenceInfo, RoomPage, RoomState, Screen, UnlockComputed,
+    PresenceInfo, PresenceKind, RoomPage, RoomState, Screen, UnlockComputed,
 };
 
 /// Material identitas milik sendiri (tersedia setelah unlock).
@@ -121,6 +121,12 @@ pub(crate) struct App {
     /// per-run; TIDAK pernah diserialisasi ke disk (PS-D04) dan TIDAK memicu
     /// koneksi jaringan apa pun (PS-D01) — murni derivat sesi yang terjadi.
     pub presence: std::collections::HashMap<[u8; 32], PresenceInfo>,
+    /// M10: true bila koneksi room saat ini tersambung via Tor sebagai
+    /// initiator — dasar inferensi "perangkat peer online" saat handshake sunyi.
+    pub hs_tor_initiator: bool,
+    /// M10: tick saat state Handshaking dimulai — gate pesan "menunggu peer
+    /// membuka room" (baru tampil setelah beberapa detik, bukan seketika).
+    pub handshake_started_tick: Option<u64>,
     pub peer_name: Option<String>,
     pub messages: Vec<ChatLine>,
     pub input: String,
@@ -311,6 +317,8 @@ impl App {
             connect_started_tick: None,
             current_peer_pub: None,
             presence: std::collections::HashMap::new(),
+            hs_tor_initiator: false,
+            handshake_started_tick: None,
             peer_name: None,
             messages: Vec::new(),
             input: String::new(),
@@ -404,24 +412,51 @@ impl App {
     /// identitas kontak sudah terbukti kriptografis (bukan sekadar dial).
     pub fn touch_presence(&mut self) {
         if let Some(pk) = self.current_peer_pub {
-            self.presence
-                .insert(pk, PresenceInfo { last_session_tick: self.tick_count });
+            self.presence.insert(
+                pk,
+                PresenceInfo { kind: PresenceKind::Session, last_tick: self.tick_count },
+            );
         }
     }
 
-    /// PS (v0.7): label waktu kasar "terakhir sesi" untuk daftar kontak.
-    /// Sengaja kasar (bukan timestamp presisi) dan tanpa kata "offline" —
-    /// ALTER tidak tahu kontak offline dan tidak boleh mengaku tahu.
+    /// M10: catat "perangkat peer terjangkau" — dial Tor sukses saat kita
+    /// mencoba connect. Derivat percobaan yang memang kita lakukan, bukan
+    /// probe. Tidak menimpa catatan Session yang lebih baru... sebenarnya
+    /// kronologis: event ini selalu mendahului Active, jadi insert polos aman.
+    pub fn touch_presence_device(&mut self) {
+        if let Some(pk) = self.current_peer_pub {
+            self.presence.insert(
+                pk,
+                PresenceInfo { kind: PresenceKind::DeviceReachable, last_tick: self.tick_count },
+            );
+        }
+    }
+
+    /// PS (v0.7)/M10: label waktu kasar untuk daftar kontak. Sengaja kasar
+    /// (bukan timestamp presisi) dan tanpa kata "offline" — ALTER tidak tahu
+    /// kontak offline dan tidak boleh mengaku tahu. Kind membedakan makna:
+    /// Session = "N mnt" (terakhir sesi), DeviceReachable = "on N mnt"
+    /// (perangkatnya terlihat aktif saat percobaan connect terakhir).
     pub fn presence_label(&self, ed25519_pub: &[u8; 32]) -> Option<String> {
         let info = self.presence.get(ed25519_pub)?;
-        let secs = self.tick_count.saturating_sub(info.last_session_tick) / 10;
-        Some(if secs < 60 {
+        let secs = self.tick_count.saturating_sub(info.last_tick) / 10;
+        let t = if secs < 60 {
             "baru saja".to_string()
         } else if secs < 3600 {
             format!("{} mnt", secs / 60)
         } else {
             format!("{} jam", secs / 3600)
+        };
+        Some(match info.kind {
+            PresenceKind::Session => t,
+            PresenceKind::DeviceReachable => format!("on {t}"),
         })
+    }
+
+    /// M10: detik sejak state Handshaking dimulai.
+    pub fn handshake_elapsed_secs(&self) -> Option<u64> {
+        self.handshake_started_tick
+            .map(|start| self.tick_count.saturating_sub(start) / 10)
     }
 
     /// MEM-1/SEC-04: kunci halaman memori berisi secret ke RAM SETELAH secret

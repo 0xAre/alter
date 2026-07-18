@@ -5,6 +5,7 @@ use tokio::sync::mpsc;
 use zeroize::Zeroize;
 
 use crate::contacts;
+use crate::error::Error;
 use crate::session::{self, SessionCmd, SessionEvent, SessionState};
 use crate::session::file_transfer::CHUNK_SIZE;
 use crate::transport::{self, LanMode};
@@ -298,6 +299,9 @@ fn start_connection(
     // CX: mulai hitung elapsed & reset fase — status granular selama Connecting.
     app.connect_phase = None;
     app.connect_started_tick = Some(app.tick_count);
+    // M10: reset state inferensi handshake dari percobaan sebelumnya.
+    app.hs_tor_initiator = false;
+    app.handshake_started_tick = None;
     // PS: identitas kontak room ini — kunci update presence pasca-handshake.
     app.current_peer_pub = Some(contact.ed25519_pub);
     app.peer_name = Some(contact.nickname.clone());
@@ -353,8 +357,27 @@ fn start_connection(
         .await
         {
             Ok((conn, role)) => {
-                let _ =
-                    session::run_session(conn, role, local_sk, Some(peer_pk), o_rx, e_tx).await;
+                // M10: dial Tor sukses sebagai initiator = onion service peer
+                // reachable = aplikasinya sedang berjalan. Kabari UI sebelum
+                // handshake supaya presence & pesan tunggu punya konteks.
+                let tor_initiator =
+                    conn.is_tor() && role == crate::transport::Role::Initiator;
+                let _ = e_tx.send(SessionEvent::TransportConnected { tor_initiator });
+
+                // M10: hasil run_session tidak lagi dibuang — sebelumnya
+                // handshake yang gagal membuat task mati diam-diam dan UI
+                // macet di "Handshaking" tanpa penjelasan apa pun.
+                match session::run_session(conn, role, local_sk, Some(peer_pk), o_rx, e_tx.clone())
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(Error::HandshakeTimeout) => {
+                        let _ = e_tx.send(SessionEvent::HandshakeNotAnswered);
+                    }
+                    Err(err) => {
+                        let _ = e_tx.send(SessionEvent::Error(err.to_string()));
+                    }
+                }
             }
             Err(err) => {
                 let _ = e_tx.send(SessionEvent::Error(err.to_string()));
@@ -480,6 +503,8 @@ fn leave_room(
     app.room = RoomState::None;
     app.connect_phase = None;
     app.connect_started_tick = None;
+    app.handshake_started_tick = None;
+    app.hs_tor_initiator = false;
     app.current_peer_pub = None;
     app.peer_name = None;
     app.input.clear();
@@ -948,11 +973,14 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 app.room = RoomState::Handshaking;
                 // CX: transport sudah tersambung — fase establish tak relevan lagi.
                 app.connect_phase = None;
+                // M10: mulai hitung durasi handshake (gate pesan tunggu).
+                app.handshake_started_tick = Some(app.tick_count);
             }
             SessionState::Active => {
                 app.room = RoomState::Open;
                 app.connect_phase = None;
                 app.connect_started_tick = None;
+                app.handshake_started_tick = None;
                 // PS: handshake sukses = kontak terbukti online barusan.
                 app.touch_presence();
                 push_chat_line(app, ChatLine::system("Sesi aman terbuka.".into()));
@@ -983,6 +1011,54 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
                 app.connect_phase = Some(phase);
             }
         }
+        // M10: transport tersambung. Bila via Tor sebagai initiator, itu bukti
+        // aplikasi peer sedang berjalan — catat presence "perangkat online"
+        // SEKARANG (apa pun nasib handshake nanti).
+        SessionEvent::TransportConnected { tor_initiator } => {
+            app.hs_tor_initiator = tor_initiator;
+            if tor_initiator {
+                app.touch_presence_device();
+            }
+        }
+        // M10: handshake tidak pernah dijawab — transport nyambung tapi peer
+        // kemungkinan belum membuka room. Pesan spesifik, bukan error generik.
+        SessionEvent::HandshakeNotAnswered => {
+            let peer = app.peer_name.clone().unwrap_or_else(|| "peer".into());
+            let (line, notif) = if app.hs_tor_initiator {
+                (
+                    format!(
+                        "Perangkat {peer} online, tapi dia tidak membuka room dalam 2 menit. \
+                         Minta dia tekan Enter di kontakmu, lalu coba lagi."
+                    ),
+                    format!("[i] {peer} online — belum membuka room. Coba lagi."),
+                )
+            } else {
+                (
+                    "Handshake tidak dijawab peer. Coba lagi.".to_string(),
+                    "[!] Handshake tidak dijawab peer.".to_string(),
+                )
+            };
+            app.room = RoomState::Closed;
+            app.connect_phase = None;
+            app.connect_started_tick = None;
+            app.handshake_started_tick = None;
+            app.file_transfer = FileTransferUiState::None;
+            app.send_file_buffer.clear();
+            app.peer_ft_capable = false;
+            app.peer_blur_capable = false;
+            app.blur_synced = false;
+            app.blur_prompt_open = false;
+            app.replying_to = None;
+            app.select_reply_idx = None;
+            app.chat_scroll = 0;
+            app.unread_below = 0;
+            if app.hs_tor_initiator {
+                app.set_notif_warn(notif);
+            } else {
+                app.set_notif_error(notif);
+            }
+            push_chat_line(app, ChatLine::system(line));
+        }
         SessionEvent::Message(text) => push_chat_line(app, ChatLine::peer(text)),
         SessionEvent::PeerLeft => {
             app.room = RoomState::PeerLeft;
@@ -1009,6 +1085,7 @@ pub(super) fn handle_session_event(app: &mut App, se: SessionEvent) {
             app.room = RoomState::Closed;
             app.connect_phase = None;
             app.connect_started_tick = None;
+            app.handshake_started_tick = None;
             app.file_transfer = FileTransferUiState::None;
             app.send_file_buffer.clear();
             app.peer_ft_capable = false;

@@ -243,13 +243,17 @@ pub(super) fn render_header(f: &mut Frame, app: &App, area: Rect) {
             }
             RoomState::Handshaking => {
                 let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
-                Span::styled(
-                    format!(
-                        "{spinner} {} · handshake…",
-                        app.peer_name.as_deref().unwrap_or("peer")
-                    ),
-                    Style::default().fg(WARNING),
-                )
+                let peer = app.peer_name.as_deref().unwrap_or("peer");
+                let hs_secs = app.handshake_elapsed_secs().unwrap_or(0);
+                // M10: dial Tor sukses = app peer jalan; handshake yang sunyi
+                // > 10 dtk berarti dia kemungkinan belum membuka room — katakan
+                // itu, jangan biarkan "handshake…" terlihat macet.
+                let label = if app.hs_tor_initiator && hs_secs > 10 {
+                    format!("{spinner} {peer} online · menunggu dia buka room · {hs_secs}s")
+                } else {
+                    format!("{spinner} {peer} · handshake…")
+                };
+                Span::styled(label, Style::default().fg(WARNING))
             }
             RoomState::Open => Span::styled(
                 format!("● {}", app.peer_name.as_deref().unwrap_or("peer")),
@@ -589,7 +593,14 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
     if matches!(app.room, RoomState::Connecting | RoomState::Handshaking) {
         let spinner = SPINNER[(app.tick_count % SPINNER_LEN) as usize];
         // CX (v0.7): tahapan nyata + elapsed, bukan "Menghubungkan…" buta.
-        let headline = if app.room == RoomState::Handshaking {
+        // M10: handshake sunyi > 10 dtk pasca dial-Tor-sukses = app peer jalan
+        // tapi dia belum buka room — sampaikan itu apa adanya.
+        let hs_waiting = app.room == RoomState::Handshaking
+            && app.hs_tor_initiator
+            && app.handshake_elapsed_secs().unwrap_or(0) > 10;
+        let headline = if hs_waiting {
+            format!("  {spinner}  Perangkat {peer} online — menunggu dia membuka room…")
+        } else if app.room == RoomState::Handshaking {
             format!("  {spinner}  Handshake terenkripsi dengan {peer}…")
         } else {
             let phase = connect_phase_long(app.connect_phase);
@@ -603,10 +614,21 @@ pub(super) fn render_chat_panel(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(WARNING),
         )));
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  Menunggu peer masuk sesi. Peer harus juga menekan Enter.",
-            Style::default().fg(DIM),
-        )));
+        if hs_waiting {
+            lines.push(Line::from(Span::styled(
+                "  Aplikasinya jalan, room belum dibuka. Koneksi tersambung otomatis",
+                Style::default().fg(DIM),
+            )));
+            lines.push(Line::from(Span::styled(
+                "  begitu dia menekan Enter di kontakmu (jendela ±2 menit).",
+                Style::default().fg(DIM),
+            )));
+        } else {
+            lines.push(Line::from(Span::styled(
+                "  Menunggu peer masuk sesi. Peer harus juga menekan Enter.",
+                Style::default().fg(DIM),
+            )));
+        }
         // Koneksi pertama via Tor memang bisa lama (publikasi descriptor onion
         // 1-2 menit) — katakan apa adanya supaya tunggu wajar tidak terlihat
         // seperti aplikasi macet. Muncul hanya bila fase Tor & sudah > 20 dtk.

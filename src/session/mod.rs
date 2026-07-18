@@ -66,6 +66,15 @@ pub enum SessionEvent {
     /// Dikirim oleh forwarder di task koneksi TUI — `run_session` tidak pernah
     /// mengirim varian ini (state machine sesi tidak berubah).
     ConnectProgress(crate::transport::EstablishPhase),
+    /// M10: transport berhasil tersambung (sebelum handshake). `tor_initiator`
+    /// = kita dial via Tor dan sukses → onion service peer reachable →
+    /// aplikasi peer PASTI sedang berjalan (presence derivat, tanpa probe).
+    /// Dikirim oleh task koneksi TUI, bukan run_session.
+    TransportConnected { tor_initiator: bool },
+    /// M10: handshake tidak pernah dijawab peer (Error::HandshakeTimeout) —
+    /// transport nyambung tapi peer kemungkinan belum membuka room. Dikirim
+    /// oleh task koneksi TUI, bukan run_session.
+    HandshakeNotAnswered,
     /// Pesan plaintext yang diterima dari peer.
     Message(String),
     /// Peer menutup koneksi (keluar dari room).
@@ -134,10 +143,13 @@ where
             write_frame(&mut wr, &scratch[..n]).await?;
             flush_writer(&mut wr).await?;
 
-            // <- e, ee, se (dibungkus timeout — cegah slowloris, DoS-3)
+            // <- e, ee, se (dibungkus timeout — cegah slowloris, DoS-3).
+            // M10: timeout dipetakan ke HandshakeTimeout (bukan ConnectionClosed
+            // generik) — transport tersambung tapi peer tak pernah membalas;
+            // UI memakai ini untuk pesan "peer belum membuka room".
             let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut rd, &mut buf))
                 .await
-                .map_err(|_| Error::ConnectionClosed)??;
+                .map_err(|_| Error::HandshakeTimeout)??;
             if n == 0 {
                 return Err(Error::ConnectionClosed);
             }
@@ -151,7 +163,7 @@ where
             // <- e, es, s, ss (dibungkus timeout — cegah slowloris, DoS-3)
             let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame(&mut rd, &mut buf))
                 .await
-                .map_err(|_| Error::ConnectionClosed)??;
+                .map_err(|_| Error::HandshakeTimeout)??;
             if n == 0 {
                 return Err(Error::ConnectionClosed);
             }

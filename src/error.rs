@@ -28,6 +28,13 @@ pub enum Error {
     #[error("connection closed")]
     ConnectionClosed,
 
+    /// M10: transport tersambung tapi peer tidak pernah membalas handshake
+    /// dalam `HANDSHAKE_TIMEOUT`. Dibedakan dari `ConnectionClosed` supaya UI
+    /// bisa memberi konteks jujur ("perangkat peer online, dia belum membuka
+    /// room") — error ini lokal, tidak pernah dikirim ke peer.
+    #[error("handshake tidak dijawab")]
+    HandshakeTimeout,
+
     #[error("mDNS error: {0}")]
     Mdns(String),
 

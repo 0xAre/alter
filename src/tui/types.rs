@@ -75,15 +75,27 @@ pub(crate) enum RoomPage {
     Waiting,
 }
 
+/// PS (v0.7) / M10: jenis pengamatan presence pasif.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PresenceKind {
+    /// Sesi nyata pernah terbuka dengan kontak ini (handshake Noise_IK sukses
+    /// = identitas terbukti kriptografis).
+    Session,
+    /// M10: dial Tor ke onion kontak SUKSES saat kita mencoba connect —
+    /// aplikasinya sedang berjalan saat itu (belum tentu dia di room).
+    /// Derivat percobaan connect yang memang kita lakukan — BUKAN probe.
+    DeviceReachable,
+}
+
 /// PS (v0.7): presence pasif per kontak — RAM-only, per-run, TANPA kanal
-/// jaringan baru (PS-D01/PS-D04). Data hanya lahir dari sesi yang benar-benar
-/// terjadi (handshake Noise_IK sukses = identitas terbukti kriptografis).
-/// Tidak pernah ditulis ke disk; hilang saat aplikasi ditutup; dibersihkan
-/// saat panic-wipe.
+/// jaringan baru (PS-D01/PS-D04). Data hanya lahir dari koneksi yang
+/// benar-benar kita lakukan sendiri. Tidak pernah ditulis ke disk; hilang
+/// saat aplikasi ditutup; dibersihkan saat panic-wipe.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PresenceInfo {
-    /// Tick terakhir sesi dengan kontak ini terbuka/aktif/tertutup (run ini).
-    pub last_session_tick: u64,
+    pub kind: PresenceKind,
+    /// Tick pengamatan terakhir (run ini).
+    pub last_tick: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
