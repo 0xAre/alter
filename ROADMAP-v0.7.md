@@ -1,26 +1,27 @@
-# Roadmap v0.7 — M7 / M8 / M9 (+M10 kondisional)
+# Roadmap v0.7 — M7 / M8 / M9 / M10
 
 > **Base:** [PRD-alter-v0.7.md](PRD-alter-v0.7.md) · [PLAN-IMPLEMENTASI-v0.7.md](PLAN-IMPLEMENTASI-v0.7.md)
-> **Tanggal:** 17 Juli 2026
+> **Tanggal:** 17 Juli 2026 · **Update M10:** 18 Juli 2026
 > Penomoran milestone melanjutkan histori README (M0–M6 + FT selesai per v0.6.1).
 
 ---
 
 ## Gambaran Rilis
 
-> **Status 17 Jul 2026:** M7, M8, dan M9 **selesai diimplementasikan** (digabung ke satu
-> rilis v0.7.0, sesuai opsi yang memang dibuka di bawah). Seluruh test + clippy hijau;
-> acceptance criteria tercentang di PRD kecuali CX-AC-01/05 yang menunggu **uji manual
-> dua mesin** (skenario di bagian M8). M10 tetap belum dijadwalkan (gerbang OQ-2/OQ-3).
+> **Status 18 Jul 2026:** M7, M8, M9, dan **M10** kini **selesai diimplementasikan**. M10
+> semula "probe manual, kondisional" — setelah riset OQ-2 (API arti) terjawab negatif, isinya
+> diganti total menjadi presence derivat + drain stream basi (lihat PRD Bagian 5.4, PS-D06/
+> PS-D07). Seluruh test + clippy hijau (121/121); acceptance criteria tercentang kecuali
+> CX-AC-01/05 dan M10-AC-09 yang menunggu **uji manual dua mesin** di jaringan Tor nyata.
 
 | Milestone | Isi | Rilis | Status |
 |---|---|---|---|
 | M7 | Versioning (VER) | v0.7.0 | ✅ Selesai (17 Jul 2026) |
 | M8 | Transparansi & percepatan koneksi (CX) | v0.7.0 | ✅ Kode selesai; uji manual dua mesin pending |
 | M9 | Presence pasif terbatas (PS Tier 1) | v0.7.0 | ✅ Selesai (17 Jul 2026) |
-| M10 | Probe presence manual on-demand | **Kondisional — belum dijadwalkan** | ⏸ Menunggu riset OQ-2/OQ-3 |
+| M10 | Presence derivat dial-vs-handshake + drain stream basi | v0.7.1 | ✅ Kode selesai (18 Jul 2026); uji manual dua mesin pending |
 
-M7 semula boleh dirilis terpisah sebagai patch v0.6.2; pada praktiknya M7–M9 selesai dalam satu sesi kerja sehingga digabung ke v0.7.0 — keputusan rilis, bukan keputusan desain.
+M7 semula boleh dirilis terpisah sebagai patch v0.6.2; pada praktiknya M7–M9 selesai dalam satu sesi kerja sehingga digabung ke v0.7.0 — keputusan rilis, bukan keputusan desain. M10 dirilis terpisah (v0.7.1) karena disusun ulang setelah v0.7.0 sudah "selesai" secara scope semula.
 
 ---
 
@@ -69,33 +70,64 @@ M7 semula boleh dirilis terpisah sebagai patch v0.6.2; pada praktiknya M7–M9 s
 
 ---
 
-## M10 — Probe Presence Manual (kondisional, TIDAK dijadwalkan)
+## M10 — Presence Derivat Dial-vs-Handshake + Drain Stream Basi
 
-**Ide:** tombol pada kontak → satu percobaan jangkauan on-demand → hasil ephemeral (`● terjangkau` / `○ tak terjangkau saat ini`). Tanpa polling, tanpa penyimpanan.
+> **Riwayat:** milestone ini semula "Probe Presence Manual" (tombol per-kontak → satu percobaan
+> jangkauan on-demand), diblokir gerbang OQ-2/OQ-3. Riset OQ-2 (18 Jul 2026) terjawab **negatif**
+> — arti-client 0.43 tidak mengekspos API "resolve descriptor tanpa rendezvous"; satu-satunya
+> jalur publik (`TorClient::connect()`) selalu melakukan rendezvous penuh. Probe manual dengan
+> demikian **dibatalkan permanen** (bukan ditunda) — nilainya (menjawab "app-nya nyala?") kini
+> didapat lewat cara yang sama sekali tidak menambah traffic: membaca hasil percobaan koneksi yang
+> memang dilakukan user saat menekan Enter. Lihat PRD v0.7 Bagian 5.4 dan 6 (opsi E) untuk analisis
+> lengkap.
 
-**Gerbang masuk (semua wajib, urut):**
-1. **OQ-2 terjawab** — ada/tidaknya API arti untuk resolve descriptor tanpa rendezvous. Bila TIDAK ada: probe = rendezvous penuh yang meninggalkan jejak connect di peer + berinteraksi dengan antrian accept → lanjut ke gerbang 2 dengan skeptisisme tinggi; pertimbangkan membatalkan M10 sama sekali.
-2. **OQ-3 terjawab** — desain drain stream Tor basi di responder (padanan `accept_live` untuk `accept_timeout`) selesai dan di-review; tanpa ini, probe siapa pun bisa meracuni `establish()` responder (stream mati di antrian `INCOMING_QUEUE_CAP=8` → handshake EOF → sesi gagal).
-3. **Review threat model tertulis** — probe menghasilkan lookup HsDir per aksi user; evaluasi apakah itu dapat diterima, dan apakah peer perlu/boleh tahu sedang di-probe.
+**Cakupan (isi baru):**
+1. **Drain stream basi** (`src/transport/mod.rs`: `first_byte_within`, `PrefixedStream`,
+   `tor_accept_live`) — padanan `accept_live` (NET-6) untuk jalur Tor. Menjawab OQ-3 sekaligus
+   menutup risiko queue-poisoning yang sudah terdokumentasi sejak PRD draft (Bagian 3.3): stream
+   bangkai di antrian `INCOMING_QUEUE_CAP=8` tidak lagi diserahkan ke handshake.
+2. **Presence derivat** (`PresenceKind::DeviceReachable`) — dial Tor sukses sebagai initiator
+   dicatat sebagai "perangkat peer terlihat aktif", ditampilkan `· on N mnt` di daftar kontak.
+3. **Pesan handshake-sunyi spesifik** — `Error::HandshakeTimeout` baru (lokal, tidak dikirim ke
+   peer) dibedakan dari `ConnectionClosed`; UI menampilkan "perangkat online, dia belum membuka
+   room" alih-alih error generik, hanya bila ada bukti (`hs_tor_initiator`).
 
-**Kriteria selesai:** didefinisikan ulang setelah gerbang 1–3 lewat — jangan menulis acceptance criteria untuk desain yang belum diputuskan.
+**Batas keras (tetap berlaku, sama seperti M9):** nol kanal jaringan baru — kedua fungsi transport
+baru hanya MEMBACA stream yang sudah ada di antrian, tidak pernah memanggil `connect()`/dial
+tambahan (M10-AC-07). Tidak ada polling. Tidak ada persist ke disk.
 
-**Catatan berdiri sendiri:** hasil OQ-3 (drain stream basi) layak diangkat sebagai item hardening terpisah meskipun M10 dibatalkan — masalah antrian teracuni secara teoretis bisa terjadi hari ini tanpa fitur probe (kontak yang batal connect meninggalkan stream mati di antrian).
+**Kriteria selesai:**
+- [x] M10-AC-01 s/d M10-AC-08 (PRD v0.7 Bagian 8) terpenuhi — test unit baru, review diff konstanta
+      locked, review diff nol call-site transport baru, suite penuh 121/121.
+- [ ] M10-AC-09 — uji manual dua mesin: skenario "A dial ke B yang app-nya jalan tapi belum buka
+      room" → pesan spesifik muncul ≤15 detik (bukan 120s), dan begitu B menekan Enter, A yang
+      masih menunggu langsung tersambung tanpa perlu retry manual (bukti efek samping drain
+      stream — lihat PRD 5.4.1). Digabung ke sesi uji manual M8 (ROADMAP ini, bagian M8).
+- [x] Rilis: `Cargo.toml` → v0.7.1.
+
+**Non-goal M10 (pengingat):** tidak ada tombol "cek kontak ini" baru di UI — semua sinyal pasif,
+lahir dari aksi yang sudah ada (menekan Enter ke kontak). Tidak ada status "sedang di room dengan
+siapa" — itu tetap PS-D03, ditolak permanen terlepas dari perubahan M10.
 
 ---
 
 ## Ketergantungan Antar-Milestone
 
 ```
-M7 ──────────────► rilis v0.6.2 (independen penuh)
+M7 ──────────────► rilis v0.7.0 (digabung, bukan v0.6.2 terpisah)
 
-riset OQ-1 (0.5 hari, paralel)
+riset OQ-1 (positif)
         │
-M8 inti ┴─► M8 badge (jalur sesuai OQ-1) ──► rilis v0.7.0
+M8 inti ┴─► M8 badge (jalur PUBLISHING) ──► rilis v0.7.0
                                         ┌──►
-M9 (setelah M8 merge, hindari konflik chat.rs/app.rs)
+M9 (setelah M8, hindari konflik chat.rs/app.rs) ──► rilis v0.7.0
 
-riset OQ-2 + OQ-3 (kapan saja) ──► go/no-go M10 (di luar v0.7)
+riset OQ-2 (negatif) + OQ-3 (terjawab) ──► M10 diisi ulang (presence derivat + drain stream)
+                                                    │
+                                                    ▼
+                                            rilis v0.7.1
+
+Uji manual dua mesin (CX-AC-01/05 + M10-AC-09) — SATU sesi gabungan, belum dijalankan.
 ```
 
-Definisi "v0.7 selesai": M7+M8+M9 dirilis, semua acceptance criteria PRD v0.7 tercentang, THREAT-MODEL.md dan README selaras dengan implementasi, dan status M7–M9 ditambahkan ke tabel milestone README.
+Definisi "v0.7 selesai": M7+M8+M9+M10 dirilis, semua acceptance criteria PRD v0.7 tercentang KECUALI item yang eksplisit menunggu uji manual dua mesin, THREAT-MODEL.md dan README selaras dengan implementasi, dan status M7–M10 ditambahkan ke tabel milestone README.

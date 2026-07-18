@@ -117,6 +117,17 @@ seolah aman di sini.
     [PRD-alter-v0.7.md](PRD-alter-v0.7.md) Bagian 6 untuk evaluasi trade-off lengkap, termasuk
     alasan penolakan permanen presence broadcast/polling otomatis dan status "sedang di room
     lain" (membocorkan pola komunikasi).
+  - **(M10, v0.7.1) Kategori presence kedua: "perangkat terjangkau".** Selain presence dari sesi
+    penuh, ALTER kini juga mencatat saat dial Tor kita SUKSES tapi peer belum membalas handshake
+    (`PresenceKind::DeviceReachable`, ditampilkan `· on N mnt`). Ini **bukan** kanal baru — dial
+    itu sendiri sudah terjadi (user menekan Enter); yang berubah hanyalah ALTER kini membaca dan
+    menampilkan hasilnya, bukan membuangnya sebagai error generik. Riset eksplisit dilakukan
+    sebelum fitur ini dibangun: arti-client 0.43 **tidak** mengekspos API "cek descriptor tanpa
+    rendezvous" (grep API publik, 18 Jul 2026) — sehingga probe manual on-demand yang semula
+    direncanakan (M10 draft awal) **dibatalkan permanen**, karena satu-satunya cara menjangkau
+    onion service adalah rendezvous penuh, yang akan meninggalkan jejak connect nyata di peer
+    setiap kali di-probe. Presence derivat menghindari trade-off itu sepenuhnya dengan tidak
+    pernah menginisiasi koneksi baru khusus untuk mengecek kontak.
 - **Library protokol Noise (`snow` crate) belum menjalani audit eksternal formal.** Ini adalah
   acknowledged risk yang di luar kendali langsung proyek ALTER — kripto inti ALTER bertumpu
   pada kebenaran implementasi `snow`.

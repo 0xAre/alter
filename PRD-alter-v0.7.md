@@ -109,7 +109,9 @@ Semua keputusan di bawah diputuskan dalam sesi desain 17 Juli 2026. Tidak perlu 
 | PS-D02 | Presence apa pun hanya visible ke **kontak yang tertaut invite** — sudah ditegakkan di lapisan Tor oleh restricted discovery (SEC-13). Tidak ada mekanisme yang memperluasnya. | Non-kontak tidak bisa resolve descriptor kita sama sekali; jangan buat jalur baru yang mengubah itu. |
 | PS-D03 | **"Online sedang-di-room-lain" / "sibuk dengan siapa" DITOLAK permanen.** Granularitas maksimum: sesi-aktif-dengan-SAYA / terakhir-sesi-dengan-SAYA / tidak diketahui. | Status "sibuk" membocorkan pola komunikasi (kapan berbicara, berapa lama, korelasi dua kontak yang sama-sama "sibuk" = kemungkinan sedang bicara satu sama lain). Ini kebocoran metadata paling berbahaya dari usulan awal — dan justru satu-satunya bagian yang pasti dipotong. |
 | PS-D04 | **Presence RAM-only, kasar, per-run:** `HashMap<fingerprint, PresenceInfo>` di `App`; hilang saat aplikasi ditutup; ikut dibersihkan panic-wipe; TIDAK pernah disentuh file kontak terenkripsi. Tampilan waktu kasar ("baru saja", "N mnt lalu"), bukan timestamp presisi. | Persist = metadata sosial forensik baru di disk, mundur dari AF-1. Kasar per-run cukup untuk UX ("dia tadi ada") tanpa membangun log aktivitas. |
-| PS-D05 | **Probe manual on-demand** (tekan tombol pada kontak → satu percobaan jangkauan → hasil ephemeral) = **conditional, milestone terpisah (M10)**, hanya jalan bila OQ-2 (API arti fetch-descriptor-only) dan OQ-3 (drain stream basi di responder) terjawab aman. Tanpa itu, fitur ini tidak dibangun. | Probe termurah yang jujur adalah resolve descriptor tanpa rendezvous (tidak menyentuh peer sama sekali, hanya HsDir). Bila arti memaksa rendezvous penuh, probe menabrak queue-poisoning (Bagian 3.3) dan meninggalkan jejak connect di peer — trade-off harus diputuskan dengan API nyata di tangan, bukan asumsi. |
+| PS-D05 | **Probe manual on-demand** (tekan tombol pada kontak → satu percobaan jangkauan → hasil ephemeral) = **conditional, milestone terpisah (M10)**, hanya jalan bila OQ-2 (API arti fetch-descriptor-only) dan OQ-3 (drain stream basi di responder) terjawab aman. Tanpa itu, fitur ini tidak dibangun. **[Update 18 Jul 2026: OQ-2 terjawab NEGATIF → probe DIBATALKAN; digantikan PS-D06/PS-D07 di bawah.]** | Probe termurah yang jujur adalah resolve descriptor tanpa rendezvous (tidak menyentuh peer sama sekali, hanya HsDir). Bila arti memaksa rendezvous penuh, probe menabrak queue-poisoning (Bagian 3.3) dan meninggalkan jejak connect di peer — trade-off harus diputuskan dengan API nyata di tangan, bukan asumsi. |
+| PS-D06 | **(M10, 18 Jul 2026) Presence derivat dial-vs-handshake** menggantikan probe: dial Tor yang SUKSES saat user menekan Enter = bukti aplikasi peer berjalan → dicatat sebagai presence `DeviceReachable` ("on N mnt" di daftar kontak) dan, bila handshake lalu sunyi > `HANDSHAKE_TIMEOUT`, UI memberi pesan spesifik "perangkat peer online — dia belum membuka room" (error baru `Error::HandshakeTimeout`, lokal, tidak pernah dikirim ke peer). Nol kanal jaringan baru, nol polling — sinyal lahir dari percobaan connect yang memang dilakukan user. | OQ-2 negatif membuat probe pasti meninggalkan jejak + meracuni antrian peer. Sinyal derivat memberi jawaban yang sama bergunanya ("app-nya nyala") tanpa satu pun trade-off privasi, konsisten penuh dengan PS-D01. |
+| PS-D07 | **(M10, 18 Jul 2026) Drain stream basi di jalur accept Tor** — padanan `accept_live` (NET-6) untuk `accept_timeout`: setiap stream dari antrian dicek hidup (baca byte pertama dalam `ACCEPT_IDLE_TIMEOUT` 10s); bangkai (EOF) dan diam (silent) dibuang, loop lanjut sampai `TOR_ACCEPT_TIMEOUT` 300s habis. Byte yang terbaca dikembalikan via `PrefixedStream` agar frame handshake utuh. Kedua konstanta locked TIDAK berubah. | Menutup queue-poisoning (Bagian 3.3): initiator yang menyerah/batal meninggalkan bangkai di antrian (cap 8) yang dulu diserahkan ke handshake dan menggagalkan sesi responder. Bonus: initiator yang MASIH menunggu (jendela 120s) byte msg1-nya sudah ada → responder yang masuk room belakangan langsung tersambung. |
 
 ---
 
@@ -190,6 +192,57 @@ Render di daftar kontak (`src/tui/ui/main.rs`):
 
 Tidak ada kata "offline" — ALTER *tidak tahu* kontak offline, dan tidak boleh mengaku tahu (konsisten prinsip jangan-overclaim). Label bantuan di footer/onboarding menjelaskan arti tiga status ini.
 
+### 5.4 M10 — Presence derivat dial-vs-handshake + drain stream basi (18 Jul 2026)
+
+**Latar:** setelah OQ-2 terjawab negatif (Bagian 9), probe manual dibatalkan (lihat PS-D06/PS-D07,
+Bagian 4.3). M10 diisi ulang dengan fitur yang menjawab kebutuhan yang sama ("apakah kontak sedang
+aktif?") tanpa satu pun trade-off privasi — murni membaca hasil percobaan koneksi yang memang user
+lakukan saat menekan Enter.
+
+**5.4.1 Drain stream basi (OQ-3, prasyarat teknis).** Padanan `accept_live` (NET-6, jalur LAN) untuk
+`TorContext::accept_timeout`:
+
+```rust
+// src/transport/mod.rs
+async fn first_byte_within<S: AsyncRead + Unpin>(stream: &mut S, idle: Duration) -> Option<u8>;
+async fn tor_accept_live(tor: &Arc<TorContext>, total: Duration) -> Option<Conn>;
+```
+
+Setiap stream dari antrian (`INCOMING_QUEUE_CAP = 8`) dicek hidup — baca 1 byte dalam jendela
+`ACCEPT_IDLE_TIMEOUT` (10s, TIDAK berubah). Bangkai (EOF) dan diam (silent) dibuang, loop mengambil
+stream berikutnya sampai `TOR_ACCEPT_TIMEOUT` (300s, TIDAK berubah) habis. Byte yang terlanjur
+terbaca dikembalikan ke pembaca lewat wrapper `PrefixedStream<S>` (implementasi `AsyncRead`/
+`AsyncWrite` manual) sehingga frame handshake Noise msg1 tetap utuh byte-per-byte.
+
+Efek samping yang diinginkan: initiator yang **masih menunggu** dalam jendela handshake 120 detiknya
+sudah mengirim byte pertama msg1 begitu koneksi terbentuk — begitu responder mengambil stream itu
+dari antrian, ia langsung lolos liveness-check dan handshake selesai. Skenario "peer masuk room
+duluan, kita menyusul beberapa puluh detik kemudian" yang sebelumnya berisiko menabrak stream basi
+kini tersambung.
+
+**5.4.2 Presence derivat (PS-D06).** `Conn::is_tor()` menandai koneksi Tor; task koneksi di
+`src/tui/chat.rs` mengirim `SessionEvent::TransportConnected { tor_initiator }` SEBELUM
+`run_session` dipanggil. Bila `tor_initiator` true (kita dial via Tor dan sukses), itu bukti onion
+service peer reachable — dicatat sebagai `PresenceInfo { kind: PresenceKind::DeviceReachable, .. }`,
+ditampilkan `· on N mnt` di daftar kontak (dibedakan dari `PresenceKind::Session` yang tanpa prefix
+"on").
+
+**5.4.3 Handshake sunyi (PS-D06 lanjutan).** `Error::HandshakeTimeout` (baru, lokal — tidak pernah
+dikirim ke peer) dipetakan dari timeout pembacaan frame handshake pertama, menggantikan
+`ConnectionClosed` generik di kedua cabang (`Role::Initiator`/`Role::Responder`,
+`src/session/mod.rs`). Task koneksi menangkap error ini secara eksplisit dan mengirim
+`SessionEvent::HandshakeNotAnswered` alih-alih `SessionEvent::Error` generik. UI (`chat.rs`)
+membedakan pesan berdasarkan `app.hs_tor_initiator`:
+
+- **Tor initiator + timeout** → "Perangkat {peer} online, tapi dia tidak membuka room dalam 2
+  menit." (warn, bukan error — ini kondisi normal, bukan kegagalan)
+- **Lainnya** (LAN, atau responder) → "Handshake tidak dijawab peer." (pesan lama, tanpa konteks
+  tambahan — tidak ada dasar untuk klaim device-reachable di jalur ini)
+
+Status `RoomState::Handshaking` di UI (`src/tui/ui/main.rs`, header status + area chat) menampilkan
+pesan "menunggu dia membuka room" setelah 10 detik sunyi bila `hs_tor_initiator` true, alih-alih
+spinner "handshake…" statis sampai timeout 120 detik penuh.
+
 ---
 
 ## 6. Trade-off Privasi Presence — Evaluasi Eksplisit
@@ -205,7 +258,8 @@ Pertanyaan yang wajib dijawab sebelum desain (per instruksi scope):
 | A. Broadcast/polling presence otomatis ke semua kontak | Koneksi periodik ke tiap onion kontak | Pola traffic teratur (jam aktif kita diumumkan ke HsDir + guard relay); korelasi antar-kontak; baterai/bandwidth | ❌ Ditolak (PS-D01) — persis wilayah R-05 |
 | B. Status "sedang di room lain" (usulan awal user) | Butuh peer menjawab query saat sibuk, atau broadcast state | **Pola komunikasi**: kapan/berapa lama berbicara; dua kontak yang serentak "sibuk" ≈ sedang bicara satu sama lain | ❌ Ditolak permanen (PS-D03) — granularitas paling berbahaya |
 | C. Presence pasif dari sesi nyata (Tier 1) | Tidak ada — data lahir dari koneksi yang memang terjadi | Nol tambahan di jaringan; RAM-only di lokal | ✅ **Dipilih untuk v0.7** |
-| D. Probe manual on-demand per kontak | Satu resolve descriptor (ideal) atau satu rendezvous (fallback) saat user menekan tombol | Satu jejak lookup per aksi sadar user; bila rendezvous: peer bisa mendeteksi probe + risiko queue-poisoning | ⏸ Conditional (PS-D05, M10) — menunggu OQ-2/OQ-3 |
+| D. Probe manual on-demand per kontak | Satu resolve descriptor (ideal) atau satu rendezvous (fallback) saat user menekan tombol | Satu jejak lookup per aksi sadar user; bila rendezvous: peer bisa mendeteksi probe + risiko queue-poisoning | ❌ **Dibatalkan (18 Jul 2026)** — OQ-2 negatif; digantikan opsi E |
+| E. Presence derivat dial-vs-handshake (M10 aktual) | Tidak ada — dibaca dari hasil percobaan `establish()`/handshake yang memang user jalankan | Nol tambahan di jaringan; RAM-only; tidak ada aksi baru yang bisa dideteksi peer (dial yang sama persis terjadi baik fitur ini ada atau tidak) | ✅ **Dipilih (M10, 18 Jul 2026)** |
 
 **Mengapa "batasi granularitas" adalah pilihan yang benar di sini:** fakta di Bagian 3.3 menunjukkan online-visibility ke kontak authorized sudah inheren ada di arsitektur saat ini (accept loop auto-accept). Tier 1 tidak memperluasnya. Sebaliknya, dua fitur yang ditolak (A dan B) masing-masing *menciptakan* kebocoran baru: pola traffic dan pola komunikasi. Keduanya baru layak dibuka kembali bersama evaluasi Gosling penuh di v2 — bukan lewat jalan pintas di v0.x.
 
@@ -220,14 +274,16 @@ Pertanyaan yang wajib dijawab sebelum desain (per instruksi scope):
 | `src/lib.rs` | Konstanta `VERSION`. | VER |
 | `src/main.rs` | Match arm `--version`/`-V`; versi di `help_text()` dan output `alter id`. | VER |
 | `src/tui/ui/auth.rs` | `v{VERSION}` redup di splash; idem layar onboarding (file renderer onboard mengikuti lokasi aktual `Screen::Onboard`). | VER |
-| `src/transport/mod.rs` | Enum `EstablishPhase`; param `progress` di `establish()`/`tor_dial_with_retry`; `MAX_DELAY` 30s→15s. | CX |
+| `src/transport/mod.rs` | Enum `EstablishPhase`; param `progress` di `establish()`/`tor_dial_with_retry`; `MAX_DELAY` 30s→15s. M10: `PrefixedStream<S>`, `Conn::is_tor()`, `first_byte_within()`, `tor_accept_live()`; kedua jalur responder Tor di `establish()` dialihkan ke `tor_accept_live`. | CX, M10 |
 | `src/transport/tor.rs` | (Kondisional OQ-1) expose status stream `RunningOnionService`. | CX |
-| `src/session/mod.rs` | Varian `SessionEvent::ConnectProgress(EstablishPhase)` (event-only; state machine sesi tidak berubah). | CX |
-| `src/tui/chat.rs` | Channel progress + forwarder di task koneksi; handler event progress; update `presence` dari event sesi. | CX, PS |
-| `src/tui/app.rs` | Field `connect_phase`/`connect_started_tick`; `presence: HashMap<..>`; clear di panic-wipe. | CX, PS |
-| `src/tui/ui/main.rs` | Render fase+elapsed saat `Connecting`; badge `PUBLISHING` (kondisional); indikator presence di daftar kontak. | CX, PS |
+| `src/error.rs` | M10: varian `Error::HandshakeTimeout` (lokal, tidak dikirim ke peer). | M10 |
+| `src/session/mod.rs` | Varian `SessionEvent::ConnectProgress(EstablishPhase)` (event-only; state machine sesi tidak berubah). M10: varian `TransportConnected { tor_initiator }`, `HandshakeNotAnswered` (event-only); timeout baca frame handshake pertama (kedua cabang role) dipetakan ke `Error::HandshakeTimeout`. | CX, M10 |
+| `src/tui/chat.rs` | Channel progress + forwarder di task koneksi; handler event progress; update `presence` dari event sesi. M10: kirim `TransportConnected` sebelum `run_session`; tangkap `Error::HandshakeTimeout` dari hasil `run_session` (sebelumnya dibuang) → `HandshakeNotAnswered`; `touch_presence_device()`; reset state M10 di `leave_room`/error paths. | CX, PS, M10 |
+| `src/tui/types.rs` | M10: enum `PresenceKind { Session, DeviceReachable }`; `PresenceInfo` field `kind` + rename `last_session_tick`→`last_tick`. | M10 |
+| `src/tui/app.rs` | Field `connect_phase`/`connect_started_tick`; `presence: HashMap<..>`; clear di panic-wipe. M10: field `hs_tor_initiator`, `handshake_started_tick`; `touch_presence_device()`; `handshake_elapsed_secs()`; `presence_label` cabang per `PresenceKind`. | CX, PS, M10 |
+| `src/tui/ui/main.rs` | Render fase+elapsed saat `Connecting`; badge `PUBLISHING` (kondisional); indikator presence di daftar kontak. M10: status `Handshaking` menampilkan "menunggu dia membuka room" setelah 10 dtk sunyi bila `hs_tor_initiator`. | CX, PS, M10 |
 | `src/tui/ui/modals.rs` | Hint publikasi descriptor di popup invite (jalur fallback OQ-1 negatif). | CX |
-| `THREAT-MODEL.md` | Perbarui butir presence (lihat Bagian 6). | PS |
+| `THREAT-MODEL.md` | Perbarui butir presence (lihat Bagian 6); M10 menambah kategori presence baru (`DeviceReachable`) yang perlu disebut eksplisit. | PS, M10 |
 | `README.md` | Dokumentasi `--version`, indikator presence, changelog. | Semua |
 
 Dependensi baru: **tidak ada**.
@@ -273,6 +329,23 @@ Dependensi baru: **tidak ada**.
 - [x] **PS-AC-04** — Restart aplikasi → semua indikator presence kembali kosong (state hidup hanya di `App`, tidak diserialisasi).
 - [x] **PS-AC-05** — THREAT-MODEL.md diperbarui sesuai Bagian 6 (butir presence Bagian 3 dirinci: visibilitas inheren ke kontak authorized + sifat pasif indikator v0.7).
 
+### M10 (18 Jul 2026)
+- [x] **M10-AC-01** — Drain stream basi: stream bangkai (EOF) dan diam (silent) di antrian Tor dibuang, tidak pernah diserahkan ke handshake.
+      Test `first_byte_within_distinguishes_dead_silent_and_live_streams`.
+- [x] **M10-AC-02** — Byte pertama yang terbaca saat liveness-check tidak hilang — frame handshake tetap utuh.
+      Test `prefixed_stream_returns_liveness_byte_first_then_rest`.
+- [x] **M10-AC-03** — Konstanta locked `ACCEPT_IDLE_TIMEOUT` (10s) dan `TOR_ACCEPT_TIMEOUT` (300s) tidak berubah nilainya (diverifikasi review diff — `tor_accept_live` memakai keduanya sebagai parameter, tidak mendefinisikan nilai baru).
+- [x] **M10-AC-04** — Dial Tor sukses sebagai initiator → presence `DeviceReachable` tercatat SEBELUM hasil handshake diketahui (tidak menunggu Active).
+      `SessionEvent::TransportConnected` dikirim sebelum `run_session` dipanggil.
+- [x] **M10-AC-05** — Handshake sunyi setelah dial Tor sukses → pesan UI spesifik ("perangkat online, belum buka room"), bukan error generik "Koneksi gagal: connection closed".
+      `Error::HandshakeTimeout` dibedakan dari `Error::ConnectionClosed` di seluruh jalur (session, chat.rs).
+- [x] **M10-AC-06** — Handshake sunyi di jalur LAN/responder (tanpa bukti device-reachable) tetap pesan generik lama — tidak ada klaim presence yang tidak berdasar.
+      Dicabangkan via `app.hs_tor_initiator`.
+- [x] **M10-AC-07** — Nol kanal jaringan baru: `tor_accept_live`/`first_byte_within` hanya membaca stream yang SUDAH ada di antrian; tidak ada `connect()`/dial tambahan yang dipicu oleh M10 (diverifikasi review — kedua fungsi tidak memanggil `TorClient::connect` atau `TorContext::connect`).
+- [x] **M10-AC-08** — Test integrasi sesi existing tetap hijau tanpa modifikasi asersi. Suite penuh: 121/121 lulus (naik dari 119 — 2 test baru M10).
+- [ ] **M10-AC-09** — Verifikasi manual dua mesin: skenario "A dial ke B yang app-nya jalan tapi belum buka room" menghasilkan pesan "online, belum buka room" dalam ≤15 detik sunyi (bukan menunggu 120s), dan begitu B menekan Enter, sesi A yang masih menunggu langsung tersambung (bukti efek samping 5.4.1 bekerja).
+      Menunggu sesi uji manual bersama CX-AC-01/05 (ROADMAP-v0.7.md M8).
+
 ---
 
 ## 9. Open Questions
@@ -280,12 +353,13 @@ Dependensi baru: **tidak ada**.
 | ID | Pertanyaan | Menahan apa | Cara menjawab |
 |---|---|---|---|
 | OQ-1 | ~~Apakah arti-client/tor-hsservice 0.43 mengekspos status onion service yang membedakan "running" vs "descriptor uploaded"?~~ **TERJAWAB POSITIF (17 Jul 2026):** `RunningOnionService::status_events()` ada di tor-hsservice 0.43 (`src/lib.rs:513`), mengembalikan stream `OnionServiceStatus` dengan `State { Shutdown, Bootstrapping, DegradedReachable, DegradedUnreachable, Running, Recovering, Broken }` dan helper `State::is_fully_reachable()` (= `Running \| DegradedReachable`). Jalur utama badge `PUBLISHING` diimplementasikan di `src/transport/tor.rs` (`service_reachable()`). | ~~CX-D03 jalur utama~~ — selesai. | Diverifikasi terhadap source crate di registry cargo lokal. |
-| OQ-2 | Apakah arti mengekspos "resolve descriptor onion tanpa rendezvous" sebagai API publik? | Seluruh fitur probe manual (PS-D05 / M10). | Riset API `arti-client` (HsClient internals). Bila tidak ada: probe via rendezvous penuh harus dievaluasi ulang dari nol (jejak di peer + OQ-3). |
-| OQ-3 | Desain drain/validasi stream Tor basi di responder (padanan `accept_live` untuk jalur Tor) — apakah cukup retry-accept saat handshake EOF cepat, tanpa mengubah semantik `run_session`? | Prasyarat M10; juga hardening umum yang berdiri sendiri (stream mati dari kontak yang batal connect hari ini pun bisa meracuni antrian). | Desain terpisah di M10; kandidat: loop accept dengan probe first-byte + timeout singkat sebelum menyerahkan ke handshake. |
+| OQ-2 | ~~Apakah arti mengekspos "resolve descriptor onion tanpa rendezvous" sebagai API publik?~~ **TERJAWAB NEGATIF (18 Jul 2026):** grep `pub fn`/`pub async fn` menyeluruh di `arti-client-0.43.0/src/client.rs` dan `tor-hsclient` — satu-satunya jalur publik untuk menjangkau onion service adalah `TorClient::connect()`/`connect_with_prefs()`, yang melakukan fetch descriptor DAN rendezvous sebagai satu operasi tak terpisah. Tidak ada `resolve`/`describe`/`fetch_descriptor` yang berdiri sendiri. | ~~Seluruh fitur probe manual (PS-D05 / M10)~~ — probe dibatalkan, digantikan PS-D06 (presence derivat, tidak butuh API ini). | Grep API publik terhadap source crate di registry cargo lokal. |
+| OQ-3 | ~~Desain drain/validasi stream Tor basi di responder~~ **TERJAWAB (18 Jul 2026):** liveness-check first-byte dengan jendela `ACCEPT_IDLE_TIMEOUT`, dibungkus `PrefixedStream` agar byte tidak hilang — lihat `tor_accept_live()`/`first_byte_within()` di `src/transport/mod.rs` dan spesifikasi Bagian 5.4.1. Semantik `run_session` TIDAK berubah (menerima `Conn` yang sudah tervalidasi hidup, sama seperti sebelumnya). | ~~Prasyarat M10~~ — selesai, terpasang di kode. | Implementasi + 2 unit test (`first_byte_within_distinguishes_dead_silent_and_live_streams`, `prefixed_stream_returns_liveness_byte_first_then_rest`). |
 
 ---
 
 ## 10. Changelog
 
-**v0.7** — 17 Juli 2026: Initial draft. Tiga scope: transparansi & percepatan koneksi (CX), versioning (VER), presence pasif terbatas (PS). Verifikasi kode penuh terhadap commit `a1f4c11`; keputusan penolakan permanen presence granular "sedang-di-room-lain" (PS-D03) dan larangan polling otomatis (PS-D01) dikunci dengan rasional privasi eksplisit di Bagian 6.
-**v0.7.1** — 17 Juli 2026: Implementasi M7/M8/M9 selesai. OQ-1 terjawab positif (badge `PUBLISHING` jalur utama terpasang via `status_events()`); acceptance criteria diperbarui dengan catatan verifikasi — CX-AC-01/05 menunggu uji manual dua mesin, sisanya tercentang. Cargo.toml → v0.7.0; THREAT-MODEL.md & README diperbarui.
+**v0.7 (draft)** — 17 Juli 2026: Initial draft. Tiga scope: transparansi & percepatan koneksi (CX), versioning (VER), presence pasif terbatas (PS). Verifikasi kode penuh terhadap commit `a1f4c11`; keputusan penolakan permanen presence granular "sedang-di-room-lain" (PS-D03) dan larangan polling otomatis (PS-D01) dikunci dengan rasional privasi eksplisit di Bagian 6.
+**v0.7.0** — 17 Juli 2026: Implementasi M7/M8/M9 selesai. OQ-1 terjawab positif (badge `PUBLISHING` jalur utama terpasang via `status_events()`); acceptance criteria diperbarui dengan catatan verifikasi — CX-AC-01/05 menunggu uji manual dua mesin, sisanya tercentang. `Cargo.toml` → 0.7.0; THREAT-MODEL.md & README diperbarui. *(Entri ini sebelumnya salah dilabeli "v0.7.1" — diperbaiki 18 Jul 2026 agar cocok dengan `Cargo.toml` yang sesungguhnya dibump saat itu.)*
+**v0.7.1** — 18 Juli 2026: **M10 diisi ulang** setelah diskusi lanjutan soal "tanda kontak sedang aktif". OQ-2 diriset dan terjawab negatif (arti-client 0.43 tidak punya API resolve-descriptor-tanpa-rendezvous) → probe manual (PS-D05) **dibatalkan**, bukan ditunda. Digantikan PS-D06 (presence derivat dial-vs-handshake: dial Tor sukses = bukti app peer jalan, dicatat sebagai `PresenceKind::DeviceReachable`; handshake yang lalu sunyi memberi pesan spesifik lewat `Error::HandshakeTimeout` baru) dan PS-D07 (drain stream basi di accept loop Tor — `tor_accept_live`/`PrefixedStream`, menjawab OQ-3 sekaligus menutup risiko queue-poisoning yang didokumentasikan di Bagian 3.3). Nol kanal jaringan baru, nol polling — seluruh sinyal lahir dari percobaan `establish()` yang memang dilakukan user. `Cargo.toml` → 0.7.1; suite test 121/121 (2 test baru). M10-AC-09 (verifikasi manual dua mesin) menyusul CX-AC-01/05 yang sudah pending sejak v0.7.0.

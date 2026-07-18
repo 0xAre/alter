@@ -34,6 +34,13 @@ dan `CARGO_INCREMENTAL=0` untuk menghemat puluhan GB artefak; `cargo clean` aman
   restricted discovery (SEC-13) — hanya kontak ber-client-auth-key yang bisa resolve
   descriptor. `service_reachable()` (dari `status_events()` arti) membedakan "service
   launch" vs "descriptor ter-publish" — dasar badge LINKING → PUBLISHING → ONLINE.
+- Jalur accept Tor responder WAJIB lewat `tor_accept_live()` (transport/mod.rs), bukan
+  `TorContext::accept_timeout()` langsung — men-drain stream bangkai/diam sebelum
+  diserahkan ke handshake (M10, padanan `accept_live`/NET-6 untuk LAN). `Error::
+  HandshakeTimeout` (beda dari `ConnectionClosed`) menandai transport nyambung tapi
+  peer tak pernah membalas — dasar presence derivat "perangkat online, belum buka
+  room" tanpa probe/polling apa pun (arti-client 0.43 tak punya API cek-descriptor-
+  tanpa-rendezvous, jadi probe manual dibatalkan permanen — lihat PRD v0.7 §5.4/§9).
 - TUI: `tui/mod.rs` event loop + panic-wipe; `app.rs` seluruh state; `chat.rs` dkk.
   key handler; `tui/ui/` rendering murni `&App → widget`. Presence per kontak
   (`app.presence`) adalah RAM-only pasif — dilarang menambahkan kanal jaringan/polling

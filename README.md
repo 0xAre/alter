@@ -10,7 +10,7 @@
 
 **No server. No trace. Just you and who you trust.**
 
-[![Release](https://img.shields.io/badge/release-v0.7.0-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
+[![Release](https://img.shields.io/badge/release-v0.7.1-5dd4d4?style=flat-square)](https://github.com/0xAre/alter/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.89+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/0xAre/alter/release.yml?style=flat-square)](https://github.com/0xAre/alter/actions)
@@ -158,7 +158,7 @@ VAULT v3 multi-slot (~129 KB)
 
 > Kedua pihak perlu menekan `Enter` ke kontak yang sama. Role (Initiator/Responder) ditentukan otomatis dari fingerprint — tidak perlu koordinasi manual.
 
-**Penanda daftar kontak:** `●` sedang sesi denganmu · `◎` kontak Tor · `○` kontak LAN-only · `· N mnt` terakhir sesi dalam run ini (indikator presence bersifat pasif: hanya dari sesi yang benar-benar terjadi, tidak ada polling — ALTER tidak pernah mengklaim kontak "offline").
+**Penanda daftar kontak:** `●` sedang sesi denganmu · `◎` kontak Tor · `○` kontak LAN-only · `· N mnt` terakhir sesi dalam run ini · `· on N mnt` perangkatnya terlihat aktif saat percobaan connect terakhir (dial Tor sukses, belum tentu dia di room). Semua indikator presence bersifat pasif: hanya dari koneksi yang benar-benar kamu coba, tidak ada polling, tidak ada probe berkala — ALTER tidak pernah mengklaim kontak "offline".
 
 ### Keybinding
 
@@ -222,7 +222,7 @@ lain di mesin yang sama.
 
 ---
 
-## Status — v0.7.0
+## Status — v0.7.1
 
 ```
 M0  Fondasi: identity, vault, Noise_IK handshake           ✓
@@ -236,12 +236,27 @@ FT  File transfer terenkripsi — hingga 4 GB (v0.5.1)        ✓
 M7  Versioning: --version, versi di TUI (v0.7.0)            ✓
 M8  Transparansi koneksi: fase granular + badge jujur       ✓
 M9  Presence pasif terbatas (RAM-only, tanpa kanal baru)    ✓
+M10 Presence derivat dial-vs-handshake + drain stream basi  ✓
 ```
 
 <details>
 <summary>Changelog lengkap</summary>
 
 <br>
+
+**v0.7.1** — M10: Presence Derivat & Drain Stream Basi
+- Daftar kontak menampilkan `· on N mnt` saat dial Tor ke kontak itu terakhir kali sukses —
+  bukti aplikasinya sedang berjalan, tanpa perlu polling atau probe berkala apa pun. Sinyal
+  ini murni dibaca dari percobaan koneksi yang memang kamu lakukan sendiri saat menekan Enter
+- Bila transport tersambung tapi peer tidak pernah membalas handshake, ALTER sekarang membedakan
+  dua kasus: "perangkatnya online, dia belum membuka room" (kalau dial Tor-nya sukses) vs pesan
+  generik lama (kalau tidak ada bukti). Sebelumnya keduanya tampil sebagai error yang sama
+- Riset eksplisit: arti-client tidak mengekspos API untuk mengecek onion service kontak tanpa
+  benar-benar connect ke sana — jadi fitur "cek kontak ini" on-demand yang sempat dipertimbangkan
+  dibatalkan permanen (akan meninggalkan jejak connect nyata di peer setiap kali dipakai)
+- Hardening: stream Tor masuk yang basi (dari percobaan connect yang batal/menyerah) tidak lagi
+  bisa "meracuni" antrian dan menggagalkan sesi berikutnya — accept loop kini memvalidasi setiap
+  stream hidup sebelum diserahkan ke handshake (padanan mitigasi NET-6 yang sudah ada di jalur LAN)
 
 **v0.7.0** — Transparansi Koneksi, Versioning, & Presence Terbatas
 - Koneksi: status "Menghubungkan…" kini granular — fase nyata (mencari via LAN /
